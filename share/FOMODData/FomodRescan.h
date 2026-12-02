@@ -1,7 +1,9 @@
 #pragma once
 
 #include "ArchiveExtractor.h"
+#include "ArchiveStamp.h"
 #include "FomodDB.h"
+#include "ParallelRunner.h"
 #include "stringutil.h"
 #include "xml/ModuleConfiguration.h"
 
@@ -15,18 +17,29 @@
 struct RescanResult {
     int totalModsProcessed  = 0;
     int successfullyScanned = 0;
-    int skippedNoOptions    = 0; // FOMODs with no installSteps/options
+    int unchanged           = 0; // Same archive as the recorded entry: not unpacked, only the choices were updated.
+    int skippedNoOptions    = 0; // FOMODs with no installSteps/options to track
     int missingArchives     = 0;
     int parseErrors         = 0;
     std::vector<std::string> failedMods; // Only actual failures, not skipped mods
 };
 
+struct RescanOptions {
+    // false: reuse the recorded entry of an archive that did not change (same name, size and date).
+    bool rescanAll = false;
+    // Archives unpacked at the same time. 1 unpacks one archive at a time.
+    int threads = 1;
+};
+
 /**
  * Orchestrates rescanning of all mods with stored FOMOD choices to repopulate the database.
  * Used when fomod.db is missing or needs to be regenerated from existing installations.
+ *
+ * MO2 is only called on the calling thread. Worker threads only unpack and read archives.
  */
 class FomodRescan {
   public:
+    // current/total count the mods. modName is empty while several archives are unpacked at the same time.
     using ProgressCallback = std::function<void(int current, int total, const QString& modName)>;
 
     FomodRescan(MOBase::IOrganizer* organizer, FomodDB* db)
@@ -39,10 +52,12 @@ class FomodRescan {
      * Scan all mods that have stored FOMOD Plus choices and repopulate the database.
      * @param progressCallback Optional callback for progress updates
      * @param persist Save the database after scanning (false for a caller-owned workspace).
+     * @param options What to scan, and how many archives to unpack at the same time.
      * Progress callbacks may throw to cancel before persistence.
      * @return RescanResult with statistics about the scan
      */
-    RescanResult scanAllModsWithChoices(const ProgressCallback& progressCallback = nullptr, bool persist = true)
+    RescanResult scanAllModsWithChoices(
+        const ProgressCallback& progressCallback = nullptr, bool persist = true, const RescanOptions& options = {})
     {
         RescanResult result;
 
@@ -51,7 +66,9 @@ class FomodRescan {
             return result;
         }
 
-        // First pass: gather all mods with stored choices
+        // First pass, on this thread: read everything that needs MO2.
+        std::vector<Job> jobs;
+        int current = 0;
         std::vector<MOBase::IModInterface*> modsWithChoices;
         for (const auto& modName : modList->allMods()) {
             auto* mod = modList->getMod(modName);
@@ -59,35 +76,73 @@ class FomodRescan {
                 modsWithChoices.push_back(mod);
             }
         }
-
         result.totalModsProcessed = static_cast<int>(modsWithChoices.size());
+        const auto total          = result.totalModsProcessed;
 
-        // Masters cache - avoids re-reading the same plugin files (e.g., Lux.esp) across archives
-        MastersCache mastersCache;
-
-        // Second pass: process each mod
-        int current = 0;
         for (auto* mod : modsWithChoices) {
-            current++;
-            if (progressCallback) {
-                progressCallback(current, result.totalModsProcessed, mod->name());
-            }
-
-            const auto [outcome, errorDetail] = processMod(mod, mastersCache);
-            switch (outcome) {
-            case ScanOutcome::Success:
-                result.successfullyScanned++;
-                break;
-            case ScanOutcome::MissingArchive:
+            const auto installationFile = mod->installationFile();
+            const auto archivePath      = installationFile.isEmpty() || QDir(installationFile).isAbsolute()
+                     ? installationFile
+                     : mOrganizer->downloadsPath() + "/" + installationFile;
+            if (archivePath.isEmpty() || !QFile::exists(archivePath)) {
                 result.missingArchives++;
                 result.failedMods.push_back(mod->name().toStdString() + " (missing archive)");
+                if (progressCallback) {
+                    progressCallback(++current, total, mod->name());
+                }
+                continue;
+            }
+
+            Job job { archivePath, mod->nexusId(), archiveStamp(archivePath), mod->name(), getStoredChoices(mod) };
+            if (!options.rescanAll) {
+                if (const auto recorded = mFomodDb->findByArchiveStamp(job.stamp)) {
+                    // The archive did not change: only the choices can be new.
+                    recorded->applySelections(job.choices);
+                    result.unchanged++;
+                    if (progressCallback) {
+                        progressCallback(++current, total, mod->name());
+                    }
+                    continue;
+                }
+            }
+            jobs.push_back(std::move(job));
+        }
+
+        // Second pass, on worker threads: unpack and read the archives.
+        // Plugins with known masters (from fomod.db) are not unpacked.
+        const auto known      = mFomodDb->knownMasters();
+        const auto unpacked   = current;
+        const bool showsNames = options.threads <= 1;
+        const auto results    = runParallel<Job, JobResult>(
+            jobs, options.threads, [&known](const Job& job) { return processArchive(job, known); },
+            [&](std::size_t done) {
+                if (progressCallback) {
+                    const auto index = static_cast<int>(done);
+                    progressCallback(unpacked + index, total,
+                        showsNames && done < jobs.size() ? jobs[done].modName : QString());
+                }
+            });
+
+        // Third pass, on this thread: record the results.
+        MastersCache learned;
+        for (std::size_t i = 0; i < jobs.size(); ++i) {
+            const auto& job      = jobs[i];
+            const auto& outcome  = results[i];
+            for (const auto& [plugin, masters] : outcome.learned) {
+                learned.try_emplace(plugin, masters);
+            }
+            switch (outcome.outcome) {
+            case ScanOutcome::Success:
+                outcome.entry->applySelections(job.choices);
+                mFomodDb->addEntry(outcome.entry, true);
+                result.successfullyScanned++;
                 break;
             case ScanOutcome::ParseError:
                 result.parseErrors++;
-                result.failedMods.push_back(mod->name().toStdString() + " (parse error: " + errorDetail + ")");
+                result.failedMods.push_back(job.modName.toStdString() + " (parse error: " + outcome.error + ")");
                 break;
             case ScanOutcome::NoOptions:
-                // Not a failure - FOMOD has no installSteps/options to track
+                // Not a failure - FOMOD exists but has no installSteps/options to track
                 result.skippedNoOptions++;
                 break;
             }
@@ -98,8 +153,9 @@ class FomodRescan {
             mFomodDb->saveToFile();
         }
 
-        // Log cache effectiveness
-        std::cout << "[FomodRescan] Masters cache: " << mastersCache.size() << " unique plugins cached" << std::endl;
+        std::cout << "[FomodRescan] " << jobs.size() << " archives unpacked, " << result.unchanged
+                  << " unchanged, " << known.size() << " plugins with known masters, " << learned.size()
+                  << " plugins read" << std::endl;
 
         return result;
     }
@@ -110,9 +166,23 @@ class FomodRescan {
 
     enum class ScanOutcome {
         Success,
-        MissingArchive,
         ParseError,
         NoOptions // FOMOD exists but has no installSteps/options to track
+    };
+
+    struct Job {
+        QString archivePath;
+        int modId = 0;
+        std::string stamp;
+        QString modName;
+        nlohmann::json choices;
+    };
+
+    struct JobResult {
+        ScanOutcome outcome = ScanOutcome::NoOptions;
+        std::string error;
+        std::shared_ptr<FomodDbEntry> entry;
+        MastersCache learned; // Masters read from plugins that were unpacked.
     };
 
     /**
@@ -149,65 +219,43 @@ class FomodRescan {
         }
     }
 
-    using ProcessResult = std::pair<ScanOutcome, std::string>;
-
     /**
-     * Process a single mod: extract archive, parse FOMOD, create DB entry with selection states.
-     * Returns outcome and optional error detail string.
+     * Runs on a worker thread: unpack the FOMOD files of one archive and build its DB entry. Does not call MO2.
      */
-    ProcessResult processMod(MOBase::IModInterface* mod, MastersCache& cache)
+    static JobResult processArchive(const Job& job, const MastersCache& known)
     {
-        // Get the archive path
-        const auto installationFile = mod->installationFile();
-        if (installationFile.isEmpty()) {
-            return { ScanOutcome::MissingArchive, "" };
-        }
-
-        const auto downloadsPath = mOrganizer->downloadsPath();
-        const auto archivePath
-            = QDir(installationFile).isAbsolute() ? installationFile : downloadsPath + "/" + installationFile;
-
-        if (!QFile::exists(archivePath)) {
-            return { ScanOutcome::MissingArchive, "" };
-        }
-
-        // Extract FOMOD data from archive
-        auto extractionResult = ArchiveExtractor::extractFomodData(archivePath);
-        if (!extractionResult.success) {
-            return { ScanOutcome::ParseError, "extraction: " + extractionResult.errorMessage.toStdString() };
-        }
-
-        // Parse ModuleConfiguration
-        auto moduleConfig = std::make_unique<ModuleConfiguration>();
+        JobResult result;
         try {
+            auto extractionResult = ArchiveExtractor::extractFomodData(job.archivePath, nullptr,
+                [&known](const QString& path) { return known.contains(FomodDB::pluginKey(path.toStdString())); });
+            if (!extractionResult.success) {
+                return { ScanOutcome::ParseError, "extraction: " + extractionResult.errorMessage.toStdString() };
+            }
+
+            auto moduleConfig = std::make_unique<ModuleConfiguration>();
             if (!moduleConfig->deserialize(extractionResult.moduleConfigPath)) {
                 return { ScanOutcome::ParseError, "XML deserialization failed" };
             }
+
+            MastersCache cache = known;
+            auto entry = FomodDB::getEntryFromFomod(moduleConfig.get(), extractionResult.pluginPaths, job.modId, &cache);
+            if (!entry || entry->getOptions().empty()) {
+                // Not a failure - FOMOD exists but has no installSteps/options to track
+                return { ScanOutcome::NoOptions };
+            }
+            entry->setArchiveStamp(job.stamp);
+            result.outcome = ScanOutcome::Success;
+            result.entry   = std::move(entry);
+            for (auto& [plugin, masters] : cache) {
+                if (!known.contains(plugin)) {
+                    result.learned.emplace(plugin, std::move(masters));
+                }
+            }
+            return result;
         } catch (const std::exception& e) {
-            return { ScanOutcome::ParseError, std::string("XML exception: ") + e.what() };
+            return { ScanOutcome::ParseError, std::string("exception: ") + e.what() };
         } catch (...) {
-            return { ScanOutcome::ParseError, "unknown XML exception" };
+            return { ScanOutcome::ParseError, "unknown exception" };
         }
-
-        // Get the mod's Nexus ID
-        const int modId = mod->nexusId();
-
-        // Create FomodDbEntry using existing logic (with masters cache for performance)
-        auto entry = FomodDB::getEntryFromFomod(moduleConfig.get(), extractionResult.pluginPaths, modId, &cache);
-
-        if (!entry || entry->getOptions().empty()) {
-            // Not a failure - FOMOD exists but has no installSteps/options to track
-            return { ScanOutcome::NoOptions, "" };
-        }
-
-        // Apply selection states from stored choices
-        const auto choices = getStoredChoices(mod);
-        entry->applySelections(choices);
-
-        // Add to database (upsert)
-        mFomodDb->addEntry(entry, true);
-
-        return { ScanOutcome::Success, "" };
     }
-
 };

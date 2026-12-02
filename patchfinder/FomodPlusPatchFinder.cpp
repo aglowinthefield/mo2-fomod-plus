@@ -7,6 +7,7 @@
 #include <imodlist.h>
 #include <imoinfo.h>
 #include <ipluginlist.h>
+#include <algorithm>
 #include <functional>
 #include <stdexcept>
 
@@ -109,7 +110,9 @@ QList<PluginSetting> FomodPlusPatchFinder::settings() const
                QStringLiteral("After a mod is installed, show the FOMOD options of earlier mods that it makes useful."),
                true },
     { QStringLiteral("show_in_notifications"),
-        QStringLiteral("Show open patch suggestions in the MO2 notification area."), true } };
+        QStringLiteral("Show open patch suggestions in the MO2 notification area."), true },
+    { QStringLiteral("rescan_threads"),
+        QStringLiteral("Archives that Rescan unpacks at the same time (1 to 8). Set 1 if Rescan is unstable."), 3 } };
 }
 
 bool FomodPlusPatchFinder::settingEnabled(const QString& key) const
@@ -959,16 +962,24 @@ void FomodPlusPatchFinder::onRescanClicked()
   if (!mPatchFinder || !mPatchFinder->view().canRescan)
     return;
 
-  const auto confirmResult = QMessageBox::question(mDialog, tr("Rescan Load Order"),
-      tr("Rescanning will populate as many existing choices and options as we can, "
-         "but if some downloads are deleted it may be missing things! "
-         "It may take a few minutes depending on the size of your load order and all that."),
-      QMessageBox::Ok | QMessageBox::Cancel, QMessageBox::Cancel);
+  QMessageBox confirm(QMessageBox::Question, tr("Rescan Load Order"),
+      tr("Rescan reads the FOMOD of each mod from its downloaded archive. Mods whose archive was deleted are "
+         "missing from the result.\n\n"
+         "\"New and Changed\" unpacks only archives that are not recorded yet, or that changed since. "
+         "\"All\" unpacks every archive again, which can take a few minutes on a large load order."),
+      QMessageBox::Cancel, mDialog);
+  auto* changedButton = confirm.addButton(tr("New and Changed"), QMessageBox::AcceptRole);
+  auto* allButton     = confirm.addButton(tr("All"), QMessageBox::AcceptRole);
+  confirm.setDefaultButton(changedButton);
+  confirm.exec();
 
   // Confirmation also pumps events; recheck before touching an active scan's state.
-  if (confirmResult != QMessageBox::Ok || !mPatchFinder->view().canRescan) {
+  if ((confirm.clickedButton() != changedButton && confirm.clickedButton() != allButton)
+      || !mPatchFinder->view().canRescan) {
     return;
   }
+  mRescanOptions.rescanAll = confirm.clickedButton() == allButton;
+  mRescanOptions.threads   = std::clamp(mOrganizer->pluginSetting(name(), QStringLiteral("rescan_threads")).toInt(), 1, 8);
 
   logMessage(DEBUG, "Rescan requested by user");
 
@@ -987,13 +998,15 @@ void FomodPlusPatchFinder::onRescanClicked()
     // Show result summary
     QString summary = tr("Rescan complete!\n\n"
                          "FOMODs scanned: %1\n"
+                         "Unchanged (not unpacked): %5\n"
                          "Skipped (no options): %2\n"
                          "Missing archives: %3\n"
                          "Parse errors: %4")
                           .arg(result.successfullyScanned)
                           .arg(result.skippedNoOptions)
                           .arg(result.missingArchives)
-                          .arg(result.parseErrors);
+                          .arg(result.parseErrors)
+                          .arg(result.unchanged);
 
     if (!result.failedMods.empty() && result.failedMods.size() <= 10) {
       summary += tr("\n\nIssues:");
@@ -1035,12 +1048,14 @@ bool FomodPlusPatchFinder::rescan(FomodDB& workspace)
     auto result = scanner.scanAllModsWithChoices(
         [&](int current, int total, const QString& modName) {
           progress.setValue(total > 0 ? current * 100 / total : 0);
-          progress.setLabelText(tr("Scanning: %1 (%2/%3)").arg(modName).arg(current).arg(total));
+          progress.setLabelText(modName.isEmpty()
+                  ? tr("Scanning mods (%1/%2)").arg(current).arg(total)
+                  : tr("Scanning: %1 (%2/%3)").arg(modName).arg(current).arg(total));
           QApplication::processEvents();
           if (progress.wasCanceled())
             throw ScanCancelled {};
         },
-        false);
+        false, mRescanOptions);
     QApplication::processEvents();
     if (progress.wasCanceled())
       throw ScanCancelled {};

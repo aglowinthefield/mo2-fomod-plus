@@ -65,6 +65,7 @@ private:
   IOrganizer* mOrganizer { nullptr };
   mutable std::unique_ptr<PatchFinder> mPatchFinder { nullptr };
   std::optional<RescanResult> mRescanResult;
+  RescanOptions mRescanOptions;
 
   void rebuild() const;
   void addFreshnessBanner(const PatchView& view) const;

@@ -332,6 +332,8 @@ IPluginInstaller::EInstallResult FomodPlusInstaller::install(
 
         try {
             dbEntry->applySelections(*mFomodJson);
+            // Lets Patch Finder's Rescan skip this archive while it does not change.
+            dbEntry->setArchiveStamp(archiveStamp(mArchivePath));
             // Patch Finder can rewrite the file (Rescan) while this copy is in memory. Do not overwrite its result.
             mFomodDb->reload();
             mFomodDb->addEntry(dbEntry);

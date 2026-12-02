@@ -22,6 +22,9 @@ Supports all features of the original FOMOD installer, and adds a few new ones.
   - "Reinstall Mod" replaces the existing mod, restores your earlier choices, and marks the listed options in
     yellow. The Patch Finder window stays open during the install.
   - Run "Rescan" once after an update, so that older FOMOD records get all plugins of each option.
+    "New and Changed" unpacks only archives that are not recorded yet or that changed. "All" unpacks every
+    archive again. Plugins whose masters are already recorded are not unpacked. The setting `rescan_threads`
+    sets how many archives Rescan unpacks at the same time (default 3; set 1 if Rescan is unstable).
 
 ### How to Install
 1. Unzip the latest release into your MO2 plugins directory.

@@ -14,6 +14,7 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 
+#include <FOMODData/ArchiveStamp.h>
 #include <FOMODData/FomodDB.h>
 #include <QDialog>
 #include <integration/FomodDataContent.h>
