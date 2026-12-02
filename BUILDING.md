@@ -26,7 +26,7 @@ MO2 source. It reads three environment variables:
 
 beta12's uibase needs **C++23** (`std::generator`), so `MO2_CMAKE_COMMON` must
 point at a `cmake_common` that sets `CXX_STANDARD 23` (the in-tree one from a
-beta12 source tree, or the `v2.6.0-dev.1` tag of `ModOrganizer2/cmake_common`).
+beta12 source tree, or commit `06addb8` of `ModOrganizer2/cmake_common`; the `v2.6.0-dev.1` tag sets C++20).
 
 To produce `MO2_DEPS_INSTALL`, build uibase and archive from source (run each
 inside a VS dev shell, with vcpkg providing spdlog/7zip):
