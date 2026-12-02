@@ -28,15 +28,19 @@ struct ExtractionResult {
 class ArchiveExtractor {
   public:
     using ProgressCallback = std::function<void(const QString& fileName)>;
+    // Returns true for a plugin (path in the archive) that does not need to be unpacked.
+    using SkipPluginFn = std::function<bool(const QString& archivePath)>;
 
     /**
      * Extract ModuleConfig.xml and plugin files from an archive.
      * @param archiveFilePath Full path to the archive file
      * @param progressCallback Optional callback for progress updates
+     * @param skipPlugin Optional: plugins for which it returns true are not unpacked (their masters are known).
+     *                   In a solid archive, fewer files to unpack can let 7z stop earlier.
      * @return ExtractionResult containing paths to extracted files
      */
-    static ExtractionResult extractFomodData(
-        const QString& archiveFilePath, const ProgressCallback& progressCallback = nullptr)
+    static ExtractionResult extractFomodData(const QString& archiveFilePath,
+        const ProgressCallback& progressCallback = nullptr, const SkipPluginFn& skipPlugin = nullptr)
     {
         ExtractionResult result;
         result.tempDir = std::make_unique<QTemporaryDir>();
@@ -74,7 +78,7 @@ class ArchiveExtractor {
                 result.moduleConfigPath = result.tempDir->filePath("ModuleConfig.xml");
             }
             // Check for plugin files - preserve full path to avoid collisions
-            else if (isPluginFile(entryPath)) {
+            else if (isPluginFile(entryPath) && !(skipPlugin && skipPlugin(entryPath))) {
                 // Use full archive path to preserve uniqueness (different options may have same-named plugins)
                 auto relativePath = QString("plugins/") + entryPath;
                 relativePath.replace('\\', '/'); // Normalize path separators

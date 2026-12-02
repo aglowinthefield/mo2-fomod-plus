@@ -203,8 +203,9 @@ class FomodDbEntry {
   public:
     explicit FomodDbEntry(nlohmann::json json)
     {
-        modId       = json["modId"];
-        displayName = json["displayName"];
+        modId        = json["modId"];
+        displayName  = json["displayName"];
+        archiveStamp = json.value("archive", "");
         for (auto& option : json["options"]) {
             SelectionState state = SelectionState::Unknown;
             if (option.contains("selectionState")) {
@@ -244,6 +245,10 @@ class FomodDbEntry {
 
     [[nodiscard]] int getModId() const { return modId; }
     [[nodiscard]] std::string getDisplayName() const { return displayName; }
+    // The archive the entry was read from: "<lower case file name>|<size>|<modified time>". Empty when unknown.
+    // Rescan reuses an entry when the archive of the mod has the same stamp.
+    [[nodiscard]] const std::string& getArchiveStamp() const { return archiveStamp; }
+    void setArchiveStamp(std::string stamp) { archiveStamp = std::move(stamp); }
     [[nodiscard]] const std::vector<FomodOption>& getOptions() const { return options; }
     [[nodiscard]] std::vector<FomodOption>& getOptionsMutable() { return options; }
 
@@ -252,6 +257,9 @@ class FomodDbEntry {
         nlohmann::json result;
         result["modId"]       = modId;
         result["displayName"] = displayName;
+        if (!archiveStamp.empty()) {
+            result["archive"] = archiveStamp;
+        }
 
         nlohmann::json optionsArray = nlohmann::json::array();
         for (const auto& option : options) {
@@ -353,5 +361,6 @@ class FomodDbEntry {
   private:
     int modId;
     std::string displayName;
+    std::string archiveStamp;
     std::vector<FomodOption> options;
 };

@@ -1,4 +1,8 @@
 #include "FOMODData/FomodDBEntry.h"
+#include "FOMODData/ArchiveStamp.h"
+#include <QFile>
+#include <QFileInfo>
+#include <QTemporaryDir>
 
 #include <fstream>
 #include <gtest/gtest.h>
@@ -219,4 +223,30 @@ TEST(FomodDbEntryTest, OlderEntriesGetTheirSinglePluginInThePluginList)
     ASSERT_EQ(parsed.getOptions()[0].plugins.size(), 1);
     EXPECT_EQ(parsed.getOptions()[0].plugins[0].fileName, "one.esp");
     EXPECT_FALSE(parsed.toJson()["options"][0].contains("plugins")); // One plugin needs no extra list.
+}
+
+TEST(FomodDbEntryArchive, ArchiveStampRoundTripsAndIsOptional)
+{
+    FomodDbEntry entry(3, "Mod", {});
+    entry.setArchiveStamp("mod.7z|10|20");
+    EXPECT_EQ(FomodDbEntry(entry.toJson()).getArchiveStamp(), "mod.7z|10|20");
+
+    auto older = FomodDbEntry(3, "Mod", {}).toJson();
+    EXPECT_FALSE(older.contains("archive"));
+    EXPECT_EQ(FomodDbEntry(older).getArchiveStamp(), "");
+}
+
+TEST(FomodDbEntryArchive, StampHoldsLowerCaseNameSizeAndTime)
+{
+    QTemporaryDir dir;
+    const auto path = dir.filePath("Some Mod-123.7z");
+    QFile file(path);
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    file.write("12345");
+    file.close();
+
+    const auto stamp = archiveStamp(path);
+    const auto time  = QFileInfo(path).lastModified().toMSecsSinceEpoch();
+    EXPECT_EQ(stamp, "some mod-123.7z|5|" + std::to_string(time));
+    EXPECT_EQ(archiveStamp(dir.filePath("missing.7z")), "");
 }

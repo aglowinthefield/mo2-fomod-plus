@@ -218,3 +218,49 @@ TEST_F(FomodDBTest, EntryRecordsEveryPluginOfAnOption)
     EXPECT_EQ(option.plugins[1].fileName, "Data\\Patch.esp");
     EXPECT_EQ(option.plugins[1].masters, std::vector<std::string> { "Other Mod.esp" });
 }
+
+TEST_F(FomodDBTest, KnownMastersAreUsedForPluginsThatWereNotUnpacked)
+{
+    const auto root = std::filesystem::path(tempDir) / "extracted";
+    writePlugin(root / "Data" / "Standalone.esp", { "Skyrim.esm" });
+
+    ModuleConfiguration config;
+    ASSERT_TRUE(config.deserialize(
+        QString::fromStdString((std::filesystem::path(TEST_DATA_DIR) / "multi-plugin-fomod.xml").string())));
+    // Patch.esp was not unpacked, because its masters are known.
+    const std::vector<QString> paths { QString::fromStdString((root / "Data" / "Standalone.esp").string()) };
+    MastersCache cache { { "patch.esp", { "Other Mod.esp" } } };
+
+    const auto entry = FomodDB::getEntryFromFomod(&config, paths, 7, &cache);
+
+    const auto& option = entry->getOptions()[0];
+    ASSERT_EQ(option.plugins.size(), 2);
+    EXPECT_EQ(option.plugins[1].fileName, "Data\\Patch.esp");
+    EXPECT_EQ(option.plugins[1].masters, std::vector<std::string> { "Other Mod.esp" });
+    EXPECT_TRUE(cache.contains("standalone.esp")); // Read from the unpacked file and remembered.
+}
+
+TEST_F(FomodDBTest, KnownMastersComeFromRecordedPlugins)
+{
+    FomodDB db(tempDir, "test.db");
+    db.addEntry(std::make_shared<FomodDbEntry>(1, "Mod",
+        std::vector<FomodOption> { FomodOption("Option", "Data\\Patch.ESP", { "Other Mod.esp" }, "Step", "Group") }));
+
+    const auto known = db.knownMasters();
+    ASSERT_TRUE(known.contains("patch.esp"));
+    EXPECT_EQ(known.at("patch.esp"), std::vector<std::string> { "Other Mod.esp" });
+    EXPECT_EQ(FomodDB::pluginKey("Data/Sub\\Patch.ESP"), "patch.esp");
+}
+
+TEST_F(FomodDBTest, EntriesAreFoundByArchiveStamp)
+{
+    FomodDB db(tempDir, "test.db");
+    auto entry = std::make_shared<FomodDbEntry>(1, "Mod", std::vector<FomodOption> {});
+    entry->setArchiveStamp("mod-1.7z|100|5");
+    db.addEntry(entry);
+    db.addEntry(std::make_shared<FomodDbEntry>(2, "No stamp", std::vector<FomodOption> {}));
+
+    EXPECT_EQ(db.findByArchiveStamp("mod-1.7z|100|5"), entry);
+    EXPECT_EQ(db.findByArchiveStamp("mod-1.7z|100|6"), nullptr);
+    EXPECT_EQ(db.findByArchiveStamp(""), nullptr);
+}

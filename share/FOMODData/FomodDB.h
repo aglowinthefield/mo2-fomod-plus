@@ -1,5 +1,7 @@
 ﻿#pragma once
 
+#include <algorithm>
+#include <cctype>
 #include <fstream>
 #include <stringutil.h>
 #include <unordered_map>
@@ -16,7 +18,7 @@
 #include "PluginReader.h"
 
 using FOMODDBEntries = std::vector<std::shared_ptr<FomodDbEntry>>;
-using MastersCache   = std::unordered_map<std::string, std::vector<std::string>>; // filename -> masters
+using MastersCache   = std::unordered_map<std::string, std::vector<std::string>>; // FomodDB::pluginKey(file) -> masters
 
 constexpr const char* FOMOD_DB_FILE = "fomod.db";
 
@@ -52,6 +54,15 @@ class FomodDB {
                             continue;
                         }
 
+                        const auto key = pluginKey(file.source);
+                        if (cache) {
+                            // Known masters: the plugin may not have been unpacked at all.
+                            if (const auto cacheIt = cache->find(key); cacheIt != cache->end()) {
+                                optionPlugins.push_back({ file.source, cacheIt->second });
+                                continue;
+                            }
+                        }
+
                         // Normalize the source path for comparison (handle both / and \)
                         QString normalizedSource = QString::fromStdString(file.source).replace('\\', '/');
 
@@ -65,19 +76,9 @@ class FomodDB {
                             continue;
                         }
 
-                        const auto justFileName
-                            = QFileInfo(QString::fromStdString(file.source)).fileName().toStdString();
-                        std::vector<std::string> masters;
+                        auto masters = PluginReader::readMasters(it->toStdString(), true);
                         if (cache) {
-                            auto cacheIt = cache->find(justFileName);
-                            if (cacheIt != cache->end()) {
-                                masters = cacheIt->second;
-                            } else {
-                                masters                = PluginReader::readMasters(it->toStdString(), true);
-                                (*cache)[justFileName] = masters;
-                            }
-                        } else {
-                            masters = PluginReader::readMasters(it->toStdString(), true);
+                            (*cache)[key] = masters;
                         }
                         optionPlugins.push_back({ file.source, std::move(masters) });
                     }
@@ -105,6 +106,40 @@ class FomodDB {
 
     // With upsert, the entry replaces every recorded copy of the same FOMOD (see isSameFomod), at the place of the
     // first copy.
+    // The cache key of a plugin file: its file name in lower case, without the folder.
+    [[nodiscard]] static std::string pluginKey(const std::string& path)
+    {
+        auto name = path.substr(path.find_last_of("/\\") + 1);
+        std::ranges::transform(name, name.begin(), [](const unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return name;
+    }
+
+    // The masters of every recorded plugin, so that a rescan does not need to unpack them again.
+    [[nodiscard]] MastersCache knownMasters() const
+    {
+        MastersCache known;
+        for (const auto& entry : entries) {
+            for (const auto& option : entry->getOptions()) {
+                for (const auto& plugin : option.plugins) {
+                    if (!plugin.fileName.empty()) {
+                        known.try_emplace(pluginKey(plugin.fileName), plugin.masters);
+                    }
+                }
+            }
+        }
+        return known;
+    }
+
+    [[nodiscard]] std::shared_ptr<FomodDbEntry> findByArchiveStamp(const std::string& stamp) const
+    {
+        if (stamp.empty()) {
+            return nullptr;
+        }
+        const auto it = std::ranges::find_if(
+            entries, [&stamp](const std::shared_ptr<FomodDbEntry>& e) { return e->getArchiveStamp() == stamp; });
+        return it == entries.end() ? nullptr : *it;
+    }
+
     void addEntry(const std::shared_ptr<FomodDbEntry>& entry, const bool upsert = true)
     {
         if (!upsert) {

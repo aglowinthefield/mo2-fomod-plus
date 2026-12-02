@@ -19,6 +19,7 @@ add_executable(runTests
     test_fomod_info_file.cpp
     test_stringutil.cpp
     test_patchfinderhighlight.cpp
+    test_parallelrunner.cpp
     fomoddata/test_conditionevaluator.cpp
     fomoddata/test_fomoddb.cpp
     fomoddata/test_fomoddbentry.cpp
