@@ -1,6 +1,6 @@
 ﻿#include "FomodPlusScanner.h"
 
-#include "FomodDbEntry.h"
+#include "FomodDBEntry.h"
 #include "archiveparser.h"
 
 #include <QDialog>

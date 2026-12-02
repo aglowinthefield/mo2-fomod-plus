@@ -1,5 +1,5 @@
-﻿#include "FOMODData/FomodDb.h"
-#include "FOMODData/FomodDbEntry.h"
+﻿#include "FOMODData/FomodDB.h"
+#include "FOMODData/FomodDBEntry.h"
 
 #include <fstream>
 #include <gtest/gtest.h>

@@ -1,4 +1,4 @@
-#include "FOMODData/FomodDbEntry.h"
+#include "FOMODData/FomodDBEntry.h"
 
 #include <fstream>
 #include <gtest/gtest.h>

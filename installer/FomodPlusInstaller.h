@@ -12,7 +12,7 @@
 #include "xml/ModuleConfiguration.h"
 #include <nlohmann/json.hpp>
 
-#include <FOMODData/FomodDb.h>
+#include <FOMODData/FomodDB.h>
 #include <QDialog>
 #include <integration/FomodDataContent.h>
 
