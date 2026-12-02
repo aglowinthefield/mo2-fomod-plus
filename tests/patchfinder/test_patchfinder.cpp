@@ -561,3 +561,36 @@ TEST_F(PatchFinderTest, ReverseLookupFindsOptionsThatNameAPlugin)
   EXPECT_EQ(view.mods[0].options[1].option.name, "By condition");
   EXPECT_EQ(view.mods[0].options[2].option.name, "By second plugin");
 }
+
+TEST_F(PatchFinderTest, SectionsShowEachModOnceInItsHighestTier)
+{
+  const std::vector<FomodOption> both { { "Immersive Armors", "", {}, "", "" },
+    { "Off", "off.esp", { "Master.esm" }, "", "", SelectionState::Deselected } };
+  const std::vector<FomodOption> top { { "Ordinator", "", {}, "", "" },
+    { "Useful", "useful.esp", { "Master.esm" }, "", "" } };
+  const std::vector<FomodOption> nameOnly { { "Ordinator", "", {}, "", "" } };
+  writeDatabase(nlohmann::json::array({ FomodDbEntry(1, "Both", both).toJson(),
+      FomodDbEntry(2, "Top", top).toJson(), FomodDbEntry(3, "Name only", nameOnly).toJson() }));
+  mInstalled.modNames = { "Ordinator - Perks of Skyrim", "Immersive Armors" };
+  auto finder         = makeFinder();
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+
+  const auto sections = suggestionSections(finder.view(PatchQuery::allOpenTiers()));
+  ASSERT_EQ(sections.size(), 3);
+  EXPECT_EQ(sections[0].tier, SuggestionTier::Suggested);
+  ASSERT_EQ(sections[0].mods.size(), 1);
+  EXPECT_EQ(sections[0].mods[0].displayName, "Top");
+  ASSERT_EQ(sections[0].mods[0].options.size(), 2);
+  EXPECT_EQ(sections[0].mods[0].options[0].option.name, "Useful"); // Highest tier first.
+  EXPECT_EQ(sections[0].mods[0].options[1].tier, SuggestionTier::Possible);
+
+  EXPECT_EQ(sections[1].tier, SuggestionTier::Deselected);
+  ASSERT_EQ(sections[1].mods.size(), 1);
+  EXPECT_EQ(sections[1].mods[0].displayName, "Both");
+  ASSERT_EQ(sections[1].mods[0].options.size(), 2);
+  EXPECT_EQ(sections[1].mods[0].options[0].option.name, "Off");
+
+  EXPECT_EQ(sections[2].tier, SuggestionTier::Possible);
+  ASSERT_EQ(sections[2].mods.size(), 1);
+  EXPECT_EQ(sections[2].mods[0].displayName, "Name only");
+}

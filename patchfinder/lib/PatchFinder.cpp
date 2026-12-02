@@ -316,7 +316,7 @@ PatchView PatchFinder::view(const PatchQuery& query) const
       else if (query.newOnly)
         include = open && option.isNew;
       else if (query.suggestionsOnly)
-        include = open && option.tier == query.tier;
+        include = open && (query.anyOpenTier || option.tier == query.tier);
       if (!include)
         continue;
       const auto& value = option.option;
@@ -330,5 +330,27 @@ PatchView PatchFinder::view(const PatchQuery& query) const
       result.mods.push_back(std::move(row));
   }
   return result;
+}
+#pragma endregion
+
+#pragma region Sections
+vector<PatchSection> suggestionSections(const PatchView& view)
+{
+  constexpr SuggestionTier order[] = { SuggestionTier::Suggested, SuggestionTier::Deselected, SuggestionTier::Possible };
+  const auto rank                  = [&](const SuggestionTier tier) {
+    const auto it = ranges::find(order, tier);
+    return static_cast<std::size_t>(it - std::begin(order));
+  };
+  vector<PatchSection> sections;
+  for (const auto tier : order)
+    sections.push_back({ tier, {} });
+  for (auto mod : view.mods) {
+    ranges::stable_sort(mod.options, {}, [&](const PatchOptionRow& row) { return rank(row.tier); });
+    if (mod.options.empty() || rank(mod.options.front().tier) >= std::size(order))
+      continue;
+    sections[rank(mod.options.front().tier)].mods.push_back(std::move(mod));
+  }
+  std::erase_if(sections, [](const PatchSection& section) { return section.mods.empty(); });
+  return sections;
 }
 #pragma endregion

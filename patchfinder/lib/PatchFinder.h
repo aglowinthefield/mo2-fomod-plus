@@ -70,6 +70,15 @@ struct PatchQuery {
   bool newOnly = false;
   // Reverse look-up: only rows whose plugins or FOMOD conditions name one of these plugin files.
   std::vector<std::string> referencedPlugins;
+  // With suggestionsOnly: undismissed rows of every tier other than None. `tier` is ignored.
+  bool anyOpenTier = false;
+
+  [[nodiscard]] static PatchQuery allOpenTiers()
+  {
+    PatchQuery query;
+    query.anyOpenTier = true;
+    return query;
+  }
 };
 
 struct PatchView {
@@ -86,6 +95,16 @@ struct PatchView {
   bool canRefresh               = true;
   bool canRescan                = true;
 };
+
+// One block of the Patch Finder list: the mods whose highest open tier is `tier`.
+struct PatchSection {
+  SuggestionTier tier = SuggestionTier::None;
+  std::vector<PatchModRow> mods;
+};
+
+// Puts each mod of `view` in one section only, the section of its highest tier (Suggested, then Deselected, then
+// Possible). The options of a mod keep all their tiers, highest first. Empty sections are left out.
+[[nodiscard]] std::vector<PatchSection> suggestionSections(const PatchView& view);
 
 // Only MO2 operations cross this seam; database/dismissal files remain real in tests.
 // Callbacks throw on failure and return false for a cancelled action.
