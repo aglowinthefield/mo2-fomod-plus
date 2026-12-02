@@ -21,7 +21,7 @@ An option with no plugin file and no evaluable condition whose name matches an i
 A suggestion, turned-off suggestion or possible match that qualifies now but did not qualify at the previous successful refresh. Options of a FOMOD that was not recorded at the previous refresh are never new.
 
 **Dismissal**:
-A user's choice to hide an option from the suggestions list without removing it from browsing or changing its eligibility. A dismissal stays only while the option's **match** stays the same; when the match changes, the option is a suggestion again. A dismissal stored by an older version has no match and stays until the user restores it. A dismissal can have a note from the user that says why.
+A user's choice to hide an option from the suggestions list without removing it from browsing or changing its eligibility. A dismissal stays only while the option's **match** stays the same; when the match changes, the option is a suggestion again. A dismissal stored by an older version has no match and stays until the user restores it. A dismissal can have a note from the user that says why. A dismissal ends when the user later chooses the option in the FOMOD, except a dismissal of an option that was already chosen (an installed option with missing masters).
 _Avoid_: Deselection (a choice not to install an option, rather than a choice to hide a suggestion)
 
 **Match**:

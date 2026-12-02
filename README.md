@@ -38,7 +38,8 @@ Supports all features of the original FOMOD installer, and adds a few new ones.
   - Check options in the list, then click a button under the top bar to dismiss them with a preset note
     ("Optional", "Missing Master", "Broken", "Alternate Option", "Mismatch"), or "Dismiss..." to type a note.
   - Right-click an option to dismiss it, with an optional note that says why. A dismissed option comes back by itself when what it matches changes
-    (for example an update of the mod that it patches), or when it matches a new mod. "Dismissed (N)..." lists
+    (for example an update of the mod that it patches), or when it matches a new mod. If you later choose a dismissed
+    option in the FOMOD, its dismissal ends. "Dismissed (N)..." lists
     the dismissed options with their notes. Click a column header to sort by it. There you can restore them and
     edit the notes (double-click an option, or use "Edit Note..."). You can also right-click a dismissed option in "Browse all tracked options"
     to restore it or edit its note.

@@ -21,6 +21,9 @@ struct Dismissal {
   string match;
   string label; // "FOMOD name: option name", for people who read the file.
   string note; // Why the user dismissed the option.
+  // The option was chosen in the FOMOD when it was dismissed (an installed option with missing masters).
+  // A dismissal of an option that was not chosen ends when the user chooses the option in the FOMOD.
+  bool chosen = false;
 };
 using Dismissals = map<string, Dismissal>;
 
@@ -43,7 +46,7 @@ Dismissals loadDismissed(const string& basePath)
       dismissed[item.get<string>()] = {};
     else
       dismissed[item.at("key").get<string>()]
-          = { item.value("match", ""), item.value("label", ""), item.value("note", "") };
+          = { item.value("match", ""), item.value("label", ""), item.value("note", ""), item.value("chosen", false) };
   }
   return dismissed;
 }
@@ -54,11 +57,11 @@ void saveDismissed(const string& basePath, const Dismissals& dismissed)
   QSaveFile file(QString::fromStdString(path.string()));
   auto json = nlohmann::json::array();
   for (const auto& [key, dismissal] : dismissed) {
-    if (dismissal.match.empty() && dismissal.note.empty())
+    if (dismissal.match.empty() && dismissal.note.empty() && !dismissal.chosen)
       json.push_back(key);
     else
       json.push_back({ { "key", key }, { "match", dismissal.match }, { "label", dismissal.label },
-          { "note", dismissal.note } });
+          { "note", dismissal.note }, { "chosen", dismissal.chosen } });
   }
   const auto data = json.dump(2);
   if (!file.open(QIODevice::WriteOnly)
@@ -273,7 +276,8 @@ PatchActionResult PatchFinder::apply(PatchAction action)
           QCoreApplication::translate("PatchFinder", "This patch is not an undismissed suggestion.").toStdString() };
       auto dismissed                                = loadDismissed(mBasePath);
       dismissed[dismissKey(mod.modId, option.option)] = { option.matchFingerprint,
-        mod.displayName + ": " + option.option.name, action.note };
+        mod.displayName + ": " + option.option.name, action.note,
+        option.option.selectionState == SelectionState::Selected };
       saveDismissed(mBasePath, dismissed);
       result.completed = true;
     } else if (action.kind == PatchActionKind::Restore) {
@@ -345,8 +349,8 @@ void PatchFinder::refresh()
     throw runtime_error(
         QCoreApplication::translate("PatchFinder", "FOMOD database is missing. Rescan or restore it, then retry.")
             .toStdString());
-  const auto dismissed = loadDismissed(mBasePath);
-  auto installed       = mInputs.captureInstalled();
+  auto dismissed = loadDismissed(mBasePath);
+  auto installed = mInputs.captureInstalled();
   if (installed.resolve)
     installed.resolve = makeCachedResolver(std::move(installed.resolve));
   unordered_set<string> installedPlugins;
@@ -370,6 +374,26 @@ void PatchFinder::refresh()
   vector<PatchModRow> mods;
   const auto revision = mRevision + 1;
   const auto entries  = database ? database->getEntries() : FOMODDBEntries {};
+
+  // The user chose a dismissed option in the FOMOD later: the dismissal is no longer wanted.
+  bool dismissalsEnded = false;
+  for (const auto& entry : entries)
+    for (const auto& option : entry->getOptions()) {
+      if (option.selectionState != SelectionState::Selected)
+        continue;
+      const auto it = dismissed.find(dismissKey(entry->getModId(), option));
+      if (it != dismissed.end() && !it->second.chosen) {
+        dismissed.erase(it);
+        dismissalsEnded = true;
+      }
+    }
+  if (dismissalsEnded) {
+    try {
+      saveDismissed(mBasePath, dismissed);
+    } catch (const exception&) {
+      // The file is read again at the next refresh, which tries again. The view uses the new state now.
+    }
+  }
   for (const auto& entry : entries) {
     PatchModRow row { entry->getModId(), entry->getDisplayName(), {}, entry->getArchiveStamp() };
     const bool entryExisted = previousEntries.contains(entryKey(row));

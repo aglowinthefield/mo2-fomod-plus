@@ -861,3 +861,41 @@ TEST_F(PatchFinderTest, MissingMastersSectionIsBelowNameMatched)
   EXPECT_EQ(sections[0].kind, SuggestionSection::NameMatched);
   EXPECT_EQ(sections[1].kind, SuggestionSection::MissingMasters);
 }
+
+TEST_F(PatchFinderTest, DismissalEndsWhenTheOptionIsChosenInTheFomodLater)
+{
+  writeDatabase(database());
+  auto finder = makeFinder();
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Dismiss, finder.view().mods[0].options[0].handle, "Later" }).completed);
+  EXPECT_EQ(finder.view().dismissedCount, 1);
+
+  // The user installs the FOMOD again and chooses the option.
+  writeDatabase(nlohmann::json::array({ FomodDbEntry(42, "Patch collection",
+      { FomodOption("Useful patch", "patch.esp", { "Master.esm" }, "Step", "Group", SelectionState::Selected) })
+          .toJson() }));
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  std::ifstream file(mDirectory.filePath("fomod-dismissed.json").toStdString());
+  EXPECT_TRUE(nlohmann::json::parse(file).empty());
+
+  // Turned off again later: it is a suggestion again, not hidden by the old dismissal.
+  writeDatabase(database());
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  EXPECT_EQ(finder.view().suggestedCount, 1);
+  EXPECT_EQ(finder.view().dismissedCount, 0);
+}
+
+TEST_F(PatchFinderTest, DismissalOfAnInstalledOptionWithMissingMastersStays)
+{
+  std::vector<FomodOption> options { { "Broken", "ab.esp", { "Gone.esm" }, "", "", SelectionState::Selected } };
+  writeDatabase(nlohmann::json::array({ FomodDbEntry(1, "Broken FOMOD", options).toJson() }));
+  mInstalled.plugins = { "ab.esp" };
+  auto finder        = makeFinder();
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  const auto view = finder.view(PatchQuery::allOpenTiers());
+  ASSERT_EQ(view.mods.size(), 1);
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Dismiss, view.mods[0].options[0].handle }).completed);
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  EXPECT_EQ(finder.view(PatchQuery::allOpenTiers()).dismissedCount, 1);
+  EXPECT_EQ(finder.view(PatchQuery::allOpenTiers()).missingMastersCount, 0);
+}
