@@ -28,6 +28,8 @@
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QSet>
 #include <QTimer>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -52,6 +54,25 @@ PatchHandle handleOf(const QTreeWidgetItem* item)
   const auto values = item->data(0, HandleRole).toList();
   return { values.value(0).toULongLong(), static_cast<std::size_t>(values.value(1).toULongLong()),
     static_cast<std::size_t>(values.value(2).toULongLong()) };
+}
+
+// Sets the scroll bar to `value`. The new list gets its size after the layout runs, so the value is set again
+// when the range grows, until the range is large enough or one second has passed.
+void restoreScroll(QScrollBar* bar, const int value)
+{
+  if (value <= 0)
+    return;
+  bar->setValue(value);
+  if (bar->value() == value)
+    return;
+  auto connection = std::make_shared<QMetaObject::Connection>();
+  *connection     = QObject::connect(bar, &QScrollBar::rangeChanged, bar, [bar, value, connection](int, int max) {
+    bar->setValue(value);
+    if (max >= value)
+      QObject::disconnect(*connection);
+  });
+  // Stop soon, so that a later change of the list does not move the user back.
+  QTimer::singleShot(1000, bar, [connection] { QObject::disconnect(*connection); });
 }
 
 QString dismissTooltip()
@@ -396,6 +417,19 @@ void FomodPlusPatchFinder::applyAction(PatchAction action) const
 
 void FomodPlusPatchFinder::rebuild() const
 {
+  // Keep the place of the user in the lists: scroll positions and the expanded mods of the browse tree.
+  int suggestedScroll = -1;
+  int browseScroll    = -1;
+  QSet<QString> expandedMods;
+  if (const auto* area = mDialog->findChild<QScrollArea*>("suggestedScroll"))
+    suggestedScroll = area->verticalScrollBar()->value();
+  if (const auto* tree = mDialog->findChild<QTreeWidget*>("browseTree")) {
+    browseScroll = tree->verticalScrollBar()->value();
+    for (int i = 0; i < tree->topLevelItemCount(); ++i)
+      if (tree->topLevelItem(i)->isExpanded())
+        expandedMods.insert(tree->topLevelItem(i)->text(0));
+  }
+
   // Clear any existing layout
   if (mDialog->layout() != nullptr) {
     const auto clearLayout = [](auto&& self, QLayout* layout) -> void {
@@ -416,6 +450,15 @@ void FomodPlusPatchFinder::rebuild() const
   else
     setupEmptyState();
   addFreshnessBanner(view);
+
+  if (auto* tree = mDialog->findChild<QTreeWidget*>("browseTree")) {
+    for (int i = 0; i < tree->topLevelItemCount(); ++i)
+      if (expandedMods.contains(tree->topLevelItem(i)->text(0)))
+        tree->topLevelItem(i)->setExpanded(true);
+    restoreScroll(tree->verticalScrollBar(), browseScroll);
+  }
+  if (auto* area = mDialog->findChild<QScrollArea*>("suggestedScroll"))
+    restoreScroll(area->verticalScrollBar(), suggestedScroll);
 }
 
 void FomodPlusPatchFinder::addFreshnessBanner(const PatchView& view) const
@@ -507,6 +550,7 @@ void FomodPlusPatchFinder::setupPatchList() const
 
   // Scroll area for the suggested patches list
   auto* scrollArea = new QScrollArea(mDialog);
+  scrollArea->setObjectName("suggestedScroll");
   scrollArea->setWidgetResizable(true);
   scrollArea->setFrameShape(QFrame::NoFrame);
 
@@ -530,6 +574,7 @@ void FomodPlusPatchFinder::setupPatchList() const
   auto* browseLayout = new QVBoxLayout(browseGroup);
 
   auto* browseTree = new QTreeWidget(browseGroup);
+  browseTree->setObjectName("browseTree");
   browseTree->setHeaderLabels({ tr("Name"), tr("Status"), tr("Plugin File") });
   browseTree->setAlternatingRowColors(true);
   browseTree->setRootIsDecorated(true);
@@ -783,6 +828,12 @@ void FomodPlusPatchFinder::populateBrowseTree(QTreeWidget* tree, const QString& 
 
 void FomodPlusPatchFinder::populateOptionTree(QTreeWidget* tree, const PatchQuery& query) const
 {
+  // Keep the place of the user when the tree is filled again after an action.
+  const int scroll = tree->verticalScrollBar()->value();
+  QSet<QString> expandedMods;
+  for (int i = 0; i < tree->topLevelItemCount(); ++i)
+    if (tree->topLevelItem(i)->isExpanded())
+      expandedMods.insert(tree->topLevelItem(i)->text(0));
   tree->clear();
 
   const auto view     = mPatchFinder->view(query);
@@ -791,7 +842,7 @@ void FomodPlusPatchFinder::populateOptionTree(QTreeWidget* tree, const PatchQuer
     // Mod-level item
     auto* modItem = new QTreeWidgetItem(tree);
     modItem->setText(0, QString::fromStdString(mod.displayName));
-    modItem->setExpanded(filtered);
+    modItem->setExpanded(filtered || expandedMods.contains(modItem->text(0)));
 
     // Option items (flat — 2 levels total)
     for (const auto& row : mod.options) {
@@ -869,6 +920,7 @@ void FomodPlusPatchFinder::populateOptionTree(QTreeWidget* tree, const PatchQuer
       }
     }
   }
+  restoreScroll(tree->verticalScrollBar(), scroll);
 }
 
 // ── Option Tree Menu ────────────────────────────────────────────────────────
