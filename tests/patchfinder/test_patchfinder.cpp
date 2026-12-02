@@ -1,6 +1,7 @@
 #include "../../patchfinder/lib/PatchFinder.h"
 #include "FOMODData/FomodDB.h"
 
+#include <algorithm>
 #include <QTemporaryDir>
 #include <fstream>
 #include <gtest/gtest.h>
@@ -883,6 +884,25 @@ TEST_F(PatchFinderTest, DismissalEndsWhenTheOptionIsChosenInTheFomodLater)
   ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
   EXPECT_EQ(finder.view().suggestedCount, 1);
   EXPECT_EQ(finder.view().dismissedCount, 0);
+}
+
+TEST_F(PatchFinderTest, ChoosingAnotherOptionWithTheSameNameKeepsTheDismissal)
+{
+  // Many FOMODs have options with the same name in different groups ("Yes", "Enable").
+  std::vector<FomodOption> options { { "Enable", "patch.esp", { "Master.esm" }, "Step", "Group A", SelectionState::Selected },
+    { "Enable", "patch.esp", { "Master.esm" }, "Step", "Group B" } };
+  writeDatabase(nlohmann::json::array({ FomodDbEntry(42, "Patch collection", options).toJson() }));
+  auto finder = makeFinder();
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  const auto view = finder.view(PatchQuery::allOpenTiers());
+  ASSERT_EQ(view.mods.size(), 1);
+  const auto it = std::ranges::find_if(
+      view.mods[0].options, [](const PatchOptionRow& row) { return row.option.group == "Group B"; });
+  ASSERT_NE(it, view.mods[0].options.end());
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Dismiss, it->handle }).completed);
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  std::ifstream file(mDirectory.filePath("fomod-dismissed.json").toStdString());
+  EXPECT_EQ(nlohmann::json::parse(file).size(), 1);
 }
 
 TEST_F(PatchFinderTest, DismissalOfAnInstalledOptionWithMissingMastersStays)

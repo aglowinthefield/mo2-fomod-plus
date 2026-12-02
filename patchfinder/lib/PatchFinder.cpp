@@ -24,6 +24,9 @@ struct Dismissal {
   // The option was chosen in the FOMOD when it was dismissed (an installed option with missing masters).
   // A dismissal of an option that was not chosen ends when the user chooses the option in the FOMOD.
   bool chosen = false;
+  // The FOMOD, step, group and name of the dismissed option. The key can be the same for other options (options
+  // named "Yes" in two groups), so only this option ends the dismissal. Empty: no option ends it.
+  string option;
 };
 using Dismissals = map<string, Dismissal>;
 
@@ -46,7 +49,8 @@ Dismissals loadDismissed(const string& basePath)
       dismissed[item.get<string>()] = {};
     else
       dismissed[item.at("key").get<string>()]
-          = { item.value("match", ""), item.value("label", ""), item.value("note", ""), item.value("chosen", false) };
+          = { item.value("match", ""), item.value("label", ""), item.value("note", ""), item.value("chosen", false),
+              item.value("option", "") };
   }
   return dismissed;
 }
@@ -57,11 +61,11 @@ void saveDismissed(const string& basePath, const Dismissals& dismissed)
   QSaveFile file(QString::fromStdString(path.string()));
   auto json = nlohmann::json::array();
   for (const auto& [key, dismissal] : dismissed) {
-    if (dismissal.match.empty() && dismissal.note.empty() && !dismissal.chosen)
+    if (dismissal.match.empty() && dismissal.note.empty() && !dismissal.chosen && dismissal.option.empty())
       json.push_back(key);
     else
       json.push_back({ { "key", key }, { "match", dismissal.match }, { "label", dismissal.label },
-          { "note", dismissal.note }, { "chosen", dismissal.chosen } });
+          { "note", dismissal.note }, { "chosen", dismissal.chosen }, { "option", dismissal.option } });
   }
   const auto data = json.dump(2);
   if (!file.open(QIODevice::WriteOnly)
@@ -225,14 +229,24 @@ Classification classify(const FomodOption& option, const string& ownerName, cons
   return { false, SuggestionTier::Possible, SuggestionReason::Name, std::move(matched) };
 }
 
+string entryKey(const int modId, const string& displayName)
+{
+  return to_string(modId) + "\n" + displayName;
+}
+
 string entryKey(const PatchModRow& mod)
 {
-  return to_string(mod.modId) + "\n" + mod.displayName;
+  return entryKey(mod.modId, mod.displayName);
+}
+
+string optionKey(const int modId, const string& displayName, const FomodOption& option)
+{
+  return entryKey(modId, displayName) + "\n" + option.step + "\n" + option.group + "\n" + option.name;
 }
 
 string optionKey(const PatchModRow& mod, const FomodOption& option)
 {
-  return entryKey(mod) + "\n" + option.step + "\n" + option.group + "\n" + option.name;
+  return optionKey(mod.modId, mod.displayName, option);
 }
 } // namespace
 
@@ -277,7 +291,7 @@ PatchActionResult PatchFinder::apply(PatchAction action)
       auto dismissed                                = loadDismissed(mBasePath);
       dismissed[dismissKey(mod.modId, option.option)] = { option.matchFingerprint,
         mod.displayName + ": " + option.option.name, action.note,
-        option.option.selectionState == SelectionState::Selected };
+        option.option.selectionState == SelectionState::Selected, optionKey(mod, option.option) };
       saveDismissed(mBasePath, dismissed);
       result.completed = true;
     } else if (action.kind == PatchActionKind::Restore) {
@@ -382,7 +396,8 @@ void PatchFinder::refresh()
       if (option.selectionState != SelectionState::Selected)
         continue;
       const auto it = dismissed.find(dismissKey(entry->getModId(), option));
-      if (it != dismissed.end() && !it->second.chosen) {
+      if (it != dismissed.end() && !it->second.chosen
+          && it->second.option == optionKey(entry->getModId(), entry->getDisplayName(), option)) {
         dismissed.erase(it);
         dismissalsEnded = true;
       }
