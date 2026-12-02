@@ -239,7 +239,8 @@ bool PluginList::deserialize(pugi::xml_node& node)
     order = XmlHelper::getOrderType(node.attribute("order").as_string(), OrderTypeEnum::Ascending);
 
     // Sort the plugins based on the specified order
-    std::ranges::sort(plugins, [this](const Plugin& a, const Plugin& b) {
+    // stable_sort: with order "Explicit" all items compare equal and must keep the order of the XML.
+    std::ranges::stable_sort(plugins, [this](const Plugin& a, const Plugin& b) {
         if (order == OrderTypeEnum::Ascending) {
             return a.name < b.name;
         }
@@ -267,7 +268,8 @@ bool GroupList::deserialize(pugi::xml_node& node)
     order = XmlHelper::getOrderType(node.attribute("order").as_string());
 
     // Sort the groups based on the specified order
-    std::ranges::sort(groups, [this](const Group& a, const Group& b) {
+    // stable_sort: with order "Explicit" all items compare equal and must keep the order of the XML.
+    std::ranges::stable_sort(groups, [this](const Group& a, const Group& b) {
         if (order == OrderTypeEnum::Ascending) {
             return a.name < b.name;
         }
