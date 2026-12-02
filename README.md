@@ -23,6 +23,10 @@ Supports all features of the original FOMOD installer, and adds a few new ones.
   - Sections: "Suggested" (the FOMOD conditions now recommend the option), "All Masters Present" (all masters of a
     plugin of the option are installed) and "Name Matched" (only the option name matches an installed mod).
     Options that you turned off during install are in the section of their match, and their reason says so.
+  - "Possible Wrong Install" lists mods that have the files of two different Nexus files of one page (for example
+    the main file and its patches file), or that replaced another file of their page. It uses the Nexus file IDs
+    that MO2 stores for each mod and each download. "Update" files and newer versions of the same file are not
+    listed. Click "Ignore" to hide an entry; it comes back when the files of the mod change.
   - "Missing Masters" lists options you installed whose plugin needs a master that is not installed now, for
     example after you removed a mod that an installed patch needs.
   - "Find Options for Mod..." lists every tracked FOMOD option that names a plugin of an installed mod.

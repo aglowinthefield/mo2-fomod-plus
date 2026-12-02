@@ -29,6 +29,8 @@
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSettings>
+#include <QTextDocument>
 #include <QScrollBar>
 #include <QSet>
 #include <QTimer>
@@ -174,6 +176,7 @@ bool FomodPlusPatchFinder::init(IOrganizer* organizer)
   if (auto* mods = mOrganizer->modList()) {
     mods->onModInstalled([this](IModInterface* mod) { onModInstalled(mod); });
     mods->onModRemoved([this](const QString&) {
+      mInstallIssues.reset();
       if (applySilently({ PatchActionKind::Refresh, {} }).completed)
         redrawIfOpen();
       notifyChanged();
@@ -277,6 +280,7 @@ void FomodPlusPatchFinder::onModInstalled(IModInterface* mod)
   if (mod == nullptr || !mPatchFinder)
     return;
   // A reinstall started from Patch Finder is busy here; it refreshes itself when it ends.
+  mInstallIssues.reset(); // The install can merge into, or replace, another mod.
   const auto result = applySilently({ PatchActionKind::Refresh, {} });
   notifyChanged();
   if (result.completed)
@@ -407,6 +411,7 @@ void FomodPlusPatchFinder::startGuidedFix(unsigned int key) const
 #pragma region Navigation/UI
 void FomodPlusPatchFinder::display() const
 {
+  mInstallIssues.reset(); // Read the mods and downloads again when the window opens.
   const auto result = mPatchFinder->apply({ PatchActionKind::Refresh, {} });
   notifyChanged();
   reportAction(result);
@@ -776,22 +781,31 @@ void FomodPlusPatchFinder::addSectionHeader(QWidget* container, QLayout* layout,
   std::size_t options = 0;
   for (const auto& mod : section.mods)
     options += mod.options.size();
+  addHeader(container, layout,
+      tr("%1 (%2 mods, %3 options)")
+          .arg(sectionTitle(section.kind))
+          .arg(static_cast<qulonglong>(section.mods.size()))
+          .arg(static_cast<qulonglong>(options)),
+      hint);
+}
 
+QHBoxLayout* FomodPlusPatchFinder::addHeader(
+    QWidget* container, QLayout* layout, const QString& titleText, const QString& hint)
+{
   auto* header       = new QWidget(container);
   auto* headerLayout = new QVBoxLayout(header);
   headerLayout->setContentsMargins(0, layout->count() == 0 ? 0 : 24, 0, 6);
   headerLayout->setSpacing(2);
 
-  auto* title = new QLabel(tr("%1 (%2 mods, %3 options)")
-                               .arg(sectionTitle(section.kind))
-                               .arg(static_cast<qulonglong>(section.mods.size()))
-                               .arg(static_cast<qulonglong>(options)),
-      header);
+  auto* titleRow = new QHBoxLayout();
+  auto* title    = new QLabel(titleText, header);
   auto titleFont = title->font();
   titleFont.setBold(true);
   titleFont.setPointSizeF(titleFont.pointSizeF() * 1.7);
   title->setFont(titleFont);
-  headerLayout->addWidget(title);
+  titleRow->addWidget(title);
+  titleRow->addStretch(1);
+  headerLayout->addLayout(titleRow);
 
   auto* line = new QFrame(header);
   line->setFrameShape(QFrame::HLine);
@@ -805,6 +819,140 @@ void FomodPlusPatchFinder::addSectionHeader(QWidget* container, QLayout* layout,
   headerLayout->addWidget(hintLabel);
 
   layout->addWidget(header);
+  return titleRow; // For buttons at the right of the title.
+}
+
+// ── Possible Wrong Install ──────────────────────────────────────────────────
+
+const std::vector<InstallIssue>& FomodPlusPatchFinder::installIssues() const
+{
+  if (mInstallIssues)
+    return *mInstallIssues;
+  std::vector<InstalledMod> installedMods;
+  if (auto* mods = mOrganizer->modList()) {
+    for (const auto& modName : mods->allMods()) {
+      const auto* mod = mods->getMod(modName);
+      if (mod == nullptr)
+        continue;
+      InstalledMod entry { modName.toStdString(), mod->installationFile().toStdString(), {} };
+      for (const auto& ids : mod->installedFiles())
+        entry.files.push_back(ids);
+      installedMods.push_back(std::move(entry));
+    }
+  }
+  // MO2 writes a ".meta" file next to each download with its Nexus IDs and install state.
+  std::vector<DownloadRecord> downloads;
+  const QDir downloadsDir(mOrganizer->downloadsPath());
+  for (const auto& metaName : downloadsDir.entryList({ QStringLiteral("*.meta") }, QDir::Files)) {
+    const QSettings meta(downloadsDir.filePath(metaName), QSettings::IniFormat);
+    QTextDocument nexusName; // MO2 stores the Nexus file name as HTML text.
+    nexusName.setHtml(meta.value(QStringLiteral("name")).toString());
+    downloads.push_back({ metaName.chopped(5).toStdString(), meta.value(QStringLiteral("modID"), 0).toInt(),
+        meta.value(QStringLiteral("fileID"), 0).toInt(), nexusName.toPlainText().trimmed().toStdString(),
+        meta.value(QStringLiteral("fileCategory"), 0).toInt(), meta.value(QStringLiteral("installed"), false).toBool(),
+        meta.value(QStringLiteral("uninstalled"), false).toBool() });
+  }
+  mInstallIssues = findInstallIssues(installedMods, downloads);
+  logMessage(DEBUG,
+      "Install check: " + std::to_string(installedMods.size()) + " mods, " + std::to_string(downloads.size())
+          + " downloads, " + std::to_string(mInstallIssues->size()) + " possible wrong installs");
+  return *mInstallIssues;
+}
+
+QStringList FomodPlusPatchFinder::ignoredInstallIssues() const
+{
+  return mOrganizer->persistent(name(), QStringLiteral("ignored_install_issues"), QStringList()).toStringList();
+}
+
+void FomodPlusPatchFinder::setIgnoredInstallIssues(const QStringList& keys) const
+{
+  mOrganizer->setPersistent(name(), QStringLiteral("ignored_install_issues"), keys, true);
+  QTimer::singleShot(0, mDialog, [this] { rebuild(); });
+}
+
+int FomodPlusPatchFinder::populateInstallIssues(QWidget* container, QLayout* layout, const QString& filter) const
+{
+  const auto ignored = ignoredInstallIssues();
+  std::vector<const InstallIssue*> shown;
+  int ignoredCount = 0;
+  for (const auto& issue : installIssues()) {
+    if (ignored.contains(QString::fromStdString(issue.key))) {
+      ++ignoredCount;
+      continue;
+    }
+    const auto matches = [&](const std::string& text) {
+      return QString::fromStdString(text).contains(filter, Qt::CaseInsensitive);
+    };
+    if (filter.isEmpty() || matches(issue.modName) || std::ranges::any_of(issue.files, matches)
+        || std::ranges::any_of(issue.archives, matches))
+      shown.push_back(&issue);
+  }
+  if (shown.empty() && (ignoredCount == 0 || !filter.isEmpty()))
+    return 0;
+
+  auto* titleRow = addHeader(container, layout,
+      tr("Possible Wrong Install (%1 mods)").arg(static_cast<qulonglong>(shown.size())),
+      tr("Mods that have the files of another Nexus file from the same page, or that replaced one. When you "
+         "install a second file of a page (for example a patches file), MO2 offers the name of the mod that "
+         "you already have, so it can go into that mod by mistake."));
+  if (ignoredCount > 0) {
+    auto* showButton = new QPushButton(tr("Show Ignored Again (%1)").arg(ignoredCount), container);
+    connect(showButton, &QPushButton::clicked, mDialog, [this] { setIgnoredInstallIssues({}); });
+    titleRow->addWidget(showButton);
+  }
+
+  const auto describeFile = [](const std::string& file, const std::string& archive) {
+    return archive.empty() ? QStringLiteral("\"%1\"").arg(QString::fromStdString(file))
+                           : QStringLiteral("\"%1\" (%2)")
+                                 .arg(QString::fromStdString(file), QString::fromStdString(archive));
+  };
+  for (const auto* issue : shown) {
+    auto* frame = new QFrame(container);
+    frame->setFrameShape(QFrame::StyledPanel);
+    frame->setFrameShadow(QFrame::Raised);
+    auto* frameLayout = new QVBoxLayout(frame);
+    frameLayout->setContentsMargins(8, 6, 8, 6);
+
+    auto* headerRow = new QHBoxLayout();
+    auto* nameLabel = new QLabel(QString::fromStdString(issue->modName), frame);
+    auto font       = nameLabel->font();
+    font.setBold(true);
+    nameLabel->setFont(font);
+    headerRow->addWidget(nameLabel);
+    headerRow->addStretch();
+    auto* ignoreButton = new QPushButton(tr("Ignore"), frame);
+    ignoreButton->setToolTip(tr("Hide this entry. It comes back when the files of the mod change."));
+    const auto key = QString::fromStdString(issue->key);
+    connect(ignoreButton, &QPushButton::clicked, mDialog, [this, key] {
+      auto keys = ignoredInstallIssues();
+      keys << key;
+      setIgnoredInstallIssues(keys);
+    });
+    headerRow->addWidget(ignoreButton);
+    frameLayout->addLayout(headerRow);
+
+    QString text;
+    if (issue->kind == InstallIssueKind::Merged) {
+      QStringList files;
+      for (std::size_t i = 0; i < issue->files.size(); ++i)
+        files << describeFile(issue->files[i], i < issue->archives.size() ? issue->archives[i] : std::string());
+      text = tr("This mod has the files of %1 Nexus files from one page: %2. If one of them is a patch or an "
+                "option, it may belong in its own mod.")
+                 .arg(static_cast<qulonglong>(issue->files.size()))
+                 .arg(files.join(", "));
+    } else {
+      const auto gone    = describeFile(issue->files[0], issue->archives[0]);
+      const auto current = describeFile(issue->files[1], issue->archives[1]);
+      text = tr("MO2 marks %1 as installed, but no mod has its files. This mod now has %2, which may have replaced "
+                "it. Install %1 again, with its own mod name.")
+                 .arg(gone, current);
+    }
+    auto* textLabel = new QLabel(text, frame);
+    textLabel->setWordWrap(true);
+    frameLayout->addWidget(textLabel);
+    layout->addWidget(frame);
+  }
+  return static_cast<int>(shown.size());
 }
 
 void FomodPlusPatchFinder::populateSuggested(QWidget* container, const QString& filter) const
@@ -823,7 +971,13 @@ void FomodPlusPatchFinder::populateSuggested(QWidget* container, const QString& 
   PatchQuery query    = PatchQuery::allOpenTiers();
   query.filter        = filter.toStdString();
   const auto view     = mPatchFinder->view(query);
+  bool installShown   = false;
   for (const auto& section : suggestionSections(view)) {
+    // "Possible Wrong Install" is above "Missing Masters".
+    if (section.kind == SuggestionSection::MissingMasters && !installShown) {
+      totalSuggested += populateInstallIssues(container, layout, filter);
+      installShown = true;
+    }
     addSectionHeader(container, layout, section);
     for (const auto& mod : section.mods) {
       if (mod.options.empty())
@@ -935,6 +1089,9 @@ void FomodPlusPatchFinder::populateSuggested(QWidget* container, const QString& 
       layout->addWidget(groupFrame);
     }
   }
+
+  if (!installShown)
+    totalSuggested += populateInstallIssues(container, layout, filter);
 
   // Empty state when nothing is suggested
   if (totalSuggested == 0 && view.freshness == PatchFreshness::Fresh) {

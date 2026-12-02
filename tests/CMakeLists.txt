@@ -33,6 +33,7 @@ add_executable(runTests
     moduleconf/test_moduleconf_precision.cpp
     moduleconf/test_moduleconf_xavbio.cpp
     patchfinder/test_patchfinder.cpp
+    patchfinder/test_installcheck.cpp
     ../patchfinder/lib/PatchFinder.cpp
     ../share/xml/FomodInfoFile.cpp
     ../share/xml/ModuleConfiguration.cpp
