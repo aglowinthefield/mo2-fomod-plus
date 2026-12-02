@@ -161,14 +161,26 @@ class FomodDB {
         }
     }
 
-    // Two entries with a Nexus ID are the same FOMOD when the IDs are equal (the FOMOD name can change between
-    // versions). Without a Nexus ID on both sides, only the FOMOD name can tell.
+    // Two entries are the same FOMOD when the FOMOD names are equal and, if both have a Nexus ID, the IDs are equal.
+    // One Nexus page can have more than one FOMOD (for example a main file and a patches file).
+    // A record of a FOMOD whose name changed is removed with removeByArchiveStamp.
     [[nodiscard]] static bool isSameFomod(const FomodDbEntry& a, const FomodDbEntry& b)
     {
-        if (a.getModId() > 0 && b.getModId() > 0) {
-            return a.getModId() == b.getModId();
+        if (a.getModId() > 0 && b.getModId() > 0 && a.getModId() != b.getModId()) {
+            return false;
         }
         return a.getDisplayName() == b.getDisplayName();
+    }
+
+    // Removes the entries recorded from an archive. Returns true if an entry was removed.
+    bool removeByArchiveStamp(const std::string& stamp)
+    {
+        if (stamp.empty()) {
+            return false;
+        }
+        return std::erase_if(entries, [&stamp](const std::shared_ptr<FomodDbEntry>& e) {
+            return e->getArchiveStamp() == stamp;
+        }) > 0;
     }
 
     [[nodiscard]] const FOMODDBEntries& getEntries() { return entries; }

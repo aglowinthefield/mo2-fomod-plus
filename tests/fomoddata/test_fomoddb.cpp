@@ -41,40 +41,41 @@ TEST_F(FomodDBTest, ParseFomodDb)
     EXPECT_EQ(fomodDb.getEntries()[1]->getOptions()[0].fileName, "Lux - JK's Arcadia's Cauldron.esp");
 }
 
-TEST_F(FomodDBTest, UpsertReplacesExistingEntry)
+TEST_F(FomodDBTest, UpsertReplacesTheEntryWithTheSameNexusIdAndName)
 {
-    // Arrange
     FomodDB db(tempDir, "test.db");
-    constexpr int modId = 12345;
+    db.addEntry(std::make_shared<FomodDbEntry>(12345, "Name",
+                    std::vector<FomodOption> { FomodOption("Option 1", "plugin1.esp", {}, "Step 1", "Group 1") }),
+        true);
+    db.addEntry(std::make_shared<FomodDbEntry>(12345, "Name",
+                    std::vector<FomodOption> { FomodOption("Option 2", "plugin2.esp", {}, "Step 2", "Group 2") }),
+        true);
 
-    // Initial entry with modId 12345
-    std::vector<FomodOption> options1
-        = { FomodOption("Option 1", "plugin1.esp", { "master1.esm" }, "Step 1", "Group 1") };
-    auto entry1 = std::make_unique<FomodDbEntry>(modId, "Original Name", options1);
-
-    // Updated entry with the same modId but different data
-    std::vector<FomodOption> options2
-        = { FomodOption("Option 2", "plugin2.esp", { "master2.esm" }, "Step 2", "Group 2") };
-    auto entry2 = std::make_unique<FomodDbEntry>(modId, "Updated Name", options2);
-
-    // Act
-    db.addEntry(std::move(entry1), true);
-
-    // Verify initial state
     ASSERT_EQ(1, db.getEntries().size());
-    EXPECT_EQ("Original Name", db.getEntries()[0]->getDisplayName());
-    EXPECT_EQ(1, db.getEntries()[0]->getOptions().size());
-    EXPECT_EQ("Option 1", db.getEntries()[0]->getOptions()[0].name);
-
-    // Act - add second entry with same modId using upsert
-    db.addEntry(std::move(entry2), true);
-
-    // Assert
-    EXPECT_EQ(1, db.getEntries().size()); // Should still have only 1 entry
-    EXPECT_EQ(modId, db.getEntries()[0]->getModId());
-    EXPECT_EQ("Updated Name", db.getEntries()[0]->getDisplayName());
-    EXPECT_EQ(1, db.getEntries()[0]->getOptions().size());
     EXPECT_EQ("Option 2", db.getEntries()[0]->getOptions()[0].name);
+}
+
+TEST_F(FomodDBTest, FomodsOfOneNexusPageWithDifferentNamesAreKeptApart)
+{
+    // A main FOMOD and a patches FOMOD from the same Nexus page.
+    FomodDB db(tempDir, "test.db");
+    db.addEntry(std::make_shared<FomodDbEntry>(10, "Midwood Isle", std::vector<FomodOption> {}), true);
+    db.addEntry(std::make_shared<FomodDbEntry>(10, "Midwood Isle Patches", std::vector<FomodOption> {}), true);
+    EXPECT_EQ(2, db.getEntries().size());
+}
+
+TEST_F(FomodDBTest, EntriesAreRemovedByArchiveStamp)
+{
+    FomodDB db(tempDir, "test.db");
+    auto old = std::make_shared<FomodDbEntry>(10, "Old Name", std::vector<FomodOption> {});
+    old->setArchiveStamp("v1.7z|1|1");
+    db.addEntry(old);
+    db.addEntry(std::make_shared<FomodDbEntry>(10, "New Name", std::vector<FomodOption> {}));
+
+    EXPECT_TRUE(db.removeByArchiveStamp("v1.7z|1|1"));
+    ASSERT_EQ(1, db.getEntries().size());
+    EXPECT_EQ("New Name", db.getEntries()[0]->getDisplayName());
+    EXPECT_FALSE(db.removeByArchiveStamp(""));
 }
 
 TEST_F(FomodDBTest, AddEntryWithoutUpsertDoesNotReplace)

@@ -1,5 +1,6 @@
 ﻿#include "FomodPlusInstaller.h"
 
+#include <QDir>
 #include <QEventLoop>
 #include <QTreeWidget>
 #include <igamefeatures.h>
@@ -257,6 +258,8 @@ void FomodPlusInstaller::clearPriorInstallData()
     mFomodJson     = nullptr;
     mFomodPath     = "";
     mUrl           = "";
+    mReplacedModName.clear();
+    mReplacedStamp.clear();
 }
 
 /**
@@ -310,6 +313,12 @@ IPluginInstaller::EInstallResult FomodPlusInstaller::install(
         = getExistingFomodJson(modName, nexusID, static_cast<int>(moduleConfigFile->installSteps.installSteps.size()));
     if (matchMod != nullptr) {
         modName.update(matchMod->name(), GUESS_USER);
+        const auto oldFile = matchMod->installationFile();
+        const auto oldPath = oldFile.isEmpty() || QDir(oldFile).isAbsolute()
+            ? oldFile
+            : mOrganizer->downloadsPath() + "/" + oldFile;
+        mReplacedModName = matchMod->name();
+        mReplacedStamp   = oldPath.isEmpty() ? std::string() : archiveStamp(oldPath);
     }
     if (!infoFile->getName().empty()) {
         modName.update(QString::fromStdString(infoFile->getName()), GUESS_FALLBACK);
@@ -475,9 +484,27 @@ void FomodPlusInstaller::onInstallationEnd(const EInstallResult result, IModInte
             newMod->setUrl(mUrl);
         }
 
+        removeReplacedRecord(newMod);
         mOrganizer->refresh();
     }
     clearPriorInstallData();
+}
+
+void FomodPlusInstaller::removeReplacedRecord(const IModInterface* newMod) const
+{
+    if (mReplacedStamp.empty() || newMod->name() != mReplacedModName
+        || mReplacedStamp == archiveStamp(mArchivePath)) {
+        return;
+    }
+    try {
+        mFomodDb->reload();
+        if (mFomodDb->removeByArchiveStamp(mReplacedStamp)) {
+            mFomodDb->saveToFile();
+            logMessage(INFO, "Removed the FOMOD record of the replaced archive of " + newMod->name().toStdString());
+        }
+    } catch (const std::exception& e) {
+        logMessage(ERR, std::string("Failed to remove the FOMOD record of the replaced archive: ") + e.what());
+    }
 }
 
 // Borrowed from https://github.com/ModOrganizer2/modorganizer-installer_fomod/blob/master/src/installerfomod.cpp

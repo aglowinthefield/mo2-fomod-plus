@@ -83,10 +83,16 @@ class FomodPlusInstaller final : public IPluginInstallerSimple {
     QString mFomodPath {};
     QString mUrl {};
     QString mArchivePath {}; // The archive of the running install. Set in onInstallationStart.
+    // The mod that the install can replace, and the stamp of its archive. When the install replaces that mod from
+    // another archive, onInstallationEnd removes the fomod.db record of the old archive (its FOMOD name can differ).
+    QString mReplacedModName {};
+    std::string mReplacedStamp {};
     std::shared_ptr<nlohmann::json> mFomodJson { nullptr };
     bool mInstallerUsed { false };
     std::shared_ptr<FomodDataContent> mFomodContent { nullptr };
     std::unique_ptr<FomodDB> mFomodDb;
+
+    void removeReplacedRecord(const IModInterface* newMod) const;
 
     /**
      * @brief Retrieve the tree entry corresponding to the fomod directory.
