@@ -195,9 +195,19 @@ Neovim startup command should build or deploy plugins automatically.
 `.github/workflows/build.yml` builds one artifact, for MO2 2.5.3-beta.12, by compiling
 uibase/archive from the refs that this MO2 version uses:
 
-| Artifact | uibase ref                     | cmake_common ref | Qt     |
-|----------|--------------------------------|------------------|--------|
-| beta12   | `edc09d3` (master, 2026-10-06) | `06addb8`        | 6.11.1 |
+| Artifact | uibase ref                     | archive ref                    | cmake_common ref | Qt     |
+|----------|--------------------------------|--------------------------------|------------------|--------|
+| beta12   | `edc09d3` (master, 2026-10-06) | `422262b` (master, 2026-12-02) | `06addb8`        | 6.11.1 |
+
+Caches that make repeat builds faster:
+
+- `vcpkg-binary-cache`: the vcpkg packages (7zip, spdlog, ...) that earlier runs built. vcpkg's own
+  GitHub cache (`x-gha`) was removed, so the workflow uses the `files` provider with `actions/cache`.
+- `mo2-install`: the built uibase and archive. The key holds all refs and the Qt version, so a change to one
+  of them builds them again. Change `mo2-deps-v1` in the key to force a rebuild.
+
+CI configures with `-DFOMOD_PLUS_BUILD_TESTS=OFF`, so it does not download GoogleTest. The option is `ON`
+by default for local builds.
 
 The plugins must be built against the same uibase as the MO2 that loads them.
 uibase does not keep a stable ABI: in the MO2 2.5.3-beta.12 uibase, `IOrganizer`

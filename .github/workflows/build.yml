@@ -11,7 +11,6 @@ on:
 
 env:
   BUILD_TYPE: RelWithDebInfo
-  VCPKG_BINARY_SOURCES: "clear;x-gha,readwrite"
 
 permissions:
   contents: write
@@ -33,7 +32,8 @@ jobs:
             # MO2 2.5.3-beta.12 (revision d127ee08) ships uibase master at this commit.
             # v2.6.0-dev.5 has a different IOrganizer vtable, so plugins built with it call wrong functions.
             uibase_ref: "edc09d390348244c2e00d189058140bae5d92934"
-            archive_ref: "master"
+            # master on 2026-12-02. A fixed commit keeps the build and its cache key stable.
+            archive_ref: "422262be70ade2d145a6e8d74ea59d94609f8c1b"
             # The cmake_common of the same MO2 source; it sets C++23, which uibase needs (std::generator).
             cmake_common_ref: "06addb8f8e8bda47f0d165bb263b24b6e1387f1f"
             qt: "6.11.1"
@@ -98,8 +98,29 @@ jobs:
         run: |
           "QT_ROOT=${{ github.workspace }}/Qt/${{ matrix.qt }}/${{ matrix.qt_dir }}" | Out-File -FilePath $env:GITHUB_ENV -Append
           "VCPKG_ROOT=$env:VCPKG_INSTALLATION_ROOT" | Out-File -FilePath $env:GITHUB_ENV -Append
+          # vcpkg removed its "x-gha" cache. A folder cache, kept by actions/cache, replaces it.
+          New-Item -ItemType Directory -Force -Path "${{ github.workspace }}/vcpkg-binary-cache" | Out-Null
+          "VCPKG_BINARY_SOURCES=clear;files,${{ github.workspace }}/vcpkg-binary-cache,readwrite" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      # vcpkg packages (7zip, spdlog, ...) built in earlier runs. vcpkg reuses a package only when its inputs
+      # are the same, so the newest cache is always safe to restore. Each run saves a new one.
+      - name: Cache vcpkg packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/vcpkg-binary-cache
+          key: vcpkg-bin-${{ matrix.name }}-${{ github.run_id }}
+          restore-keys: vcpkg-bin-${{ matrix.name }}-
+
+      # uibase and archive change only when their refs change.
+      - name: Cache uibase + archive
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/mo2-install
+          key: mo2-deps-v1-${{ matrix.uibase_ref }}-${{ matrix.archive_ref }}-${{ matrix.cmake_common_ref }}-qt${{ matrix.qt }}
 
       - name: Build uibase + archive from source
+        if: steps.deps-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $deps = "${{ github.workspace }}/deps"
@@ -146,7 +167,8 @@ jobs:
             "-Dmo2-cmake_DIR=$deps/cmake_common" `
             "-Dmo2-uibase_DIR=$install/lib/cmake/mo2-uibase" `
             "-Dmo2-archive_DIR=$install/lib/cmake/mo2-archive" `
-            "-DMO2_PLUGIN_TARGET_DIR=${{ github.workspace }}/dist/plugins"
+            "-DMO2_PLUGIN_TARGET_DIR=${{ github.workspace }}/dist/plugins" `
+            -DFOMOD_PLUS_BUILD_TESTS=OFF
           if ($LASTEXITCODE -ne 0) { exit 1 }
           cmake --build build-plugins --config RelWithDebInfo --target package
           if ($LASTEXITCODE -ne 0) { exit 1 }
