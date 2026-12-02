@@ -81,6 +81,7 @@ private:
   [[nodiscard]] bool settingEnabled(const QString& key) const;
   [[nodiscard]] PatchActionResult applySilently(PatchAction action) const;
   void notifyChanged() const;
+  void redrawIfOpen() const;
   void onModInstalled(IModInterface* mod);
   void showFindForModDialog() const;
   void populateOptionTree(QTreeWidget* tree, const PatchQuery& query) const;

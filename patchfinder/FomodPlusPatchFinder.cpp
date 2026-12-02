@@ -92,7 +92,8 @@ bool FomodPlusPatchFinder::init(IOrganizer* organizer)
   if (auto* mods = mOrganizer->modList()) {
     mods->onModInstalled([this](IModInterface* mod) { onModInstalled(mod); });
     mods->onModRemoved([this](const QString&) {
-      (void)applySilently({ PatchActionKind::Refresh, {} });
+      if (applySilently({ PatchActionKind::Refresh, {} }).completed)
+        redrawIfOpen();
       notifyChanged();
     });
   }
@@ -124,6 +125,12 @@ PatchActionResult FomodPlusPatchFinder::applySilently(PatchAction action) const
   if (!result.error.empty())
     logMessage(INFO, result.error);
   return result;
+}
+
+void FomodPlusPatchFinder::redrawIfOpen() const
+{
+  if (mDialog != nullptr && mDialog->isVisible())
+    QTimer::singleShot(0, mDialog, [this] { rebuild(); });
 }
 
 void FomodPlusPatchFinder::notifyChanged() const
@@ -182,6 +189,8 @@ void FomodPlusPatchFinder::onModInstalled(IModInterface* mod)
   // A reinstall started from Patch Finder is busy here; it refreshes itself when it ends.
   const auto result = applySilently({ PatchActionKind::Refresh, {} });
   notifyChanged();
+  if (result.completed)
+    redrawIfOpen(); // The new FOMOD choices are in fomod.db now.
   if (!result.completed || !settingEnabled(QStringLiteral("notify_after_install")))
     return;
 
