@@ -31,11 +31,28 @@ struct PatchActionResult {
   std::string error;
 };
 
+// How strongly an option is suggested. See GLOSSARY.md.
+enum class SuggestionTier {
+  None,
+  Suggested, // Not chosen, and its masters or FOMOD conditions now match the mod setup.
+  Deselected, // The same match, but the user turned the option off during install.
+  Possible, // No plugin and no condition; only its name matches an installed mod.
+};
+
+enum class SuggestionReason { None, Masters, Conditions, Name };
+
 struct PatchOptionRow {
   PatchHandle handle;
   FomodOption option;
-  bool suggested = false;
-  bool dismissed = false;
+  bool suggested            = false; // tier == SuggestionTier::Suggested
+  bool dismissed            = false;
+  SuggestionTier tier       = SuggestionTier::None;
+  SuggestionReason reason   = SuggestionReason::None;
+  std::string matchedModName; // Set for SuggestionReason::Name.
+  // The option qualifies now but did not qualify at the refresh before this one.
+  bool isNew = false;
+  // A plugin of the option is installed.
+  bool alreadyInstalled = false;
 };
 
 struct PatchModRow {
@@ -45,8 +62,14 @@ struct PatchModRow {
 };
 
 struct PatchQuery {
+  // Only undismissed rows of `tier`. Ignored when newOnly or referencedPlugins is set.
   bool suggestionsOnly = true;
   std::string filter;
+  SuggestionTier tier = SuggestionTier::Suggested;
+  // Only undismissed rows that qualify now and did not qualify at the refresh before.
+  bool newOnly = false;
+  // Reverse look-up: only rows whose plugins or FOMOD conditions name one of these plugin files.
+  std::vector<std::string> referencedPlugins;
 };
 
 struct PatchView {
@@ -56,6 +79,9 @@ struct PatchView {
   std::size_t trackedMods       = 0;
   std::size_t suggestedCount    = 0;
   std::size_t suggestedModCount = 0;
+  std::size_t deselectedCount   = 0;
+  std::size_t possibleCount     = 0;
+  std::size_t newCount          = 0;
   bool canModify                = false;
   bool canRefresh               = true;
   bool canRescan                = true;
@@ -67,6 +93,7 @@ struct PatchFinderInputs {
   struct InstalledState {
     std::unordered_set<std::string> plugins;
     PluginStateResolver resolve;
+    std::vector<std::string> modNames; // For name matching of options with no plugin and no condition.
   };
   std::function<InstalledState()> captureInstalled;
   std::function<bool(int modId, const std::string& displayName)> reinstall;

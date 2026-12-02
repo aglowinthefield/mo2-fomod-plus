@@ -428,3 +428,136 @@ TEST_F(PatchFinderTest, FailedInstalledFactsDoNotPublishNewDatabase)
   EXPECT_EQ(finder.view().freshness, PatchFreshness::Stale);
   EXPECT_EQ(finder.view().suggestedCount, 1);
 }
+
+TEST_F(PatchFinderTest, AnyPluginOfAnOptionCanQualifyByItsMasters)
+{
+  // Only the second plugin of the option depends on the installed master.
+  const FomodOption option("Two plugins", "standalone.esp", { "Absent.esm" }, "Step", "Group", SelectionState::Available,
+      {}, { { "standalone.esp", { "Absent.esm" } }, { "patch.esp", { "Master.esm" } } });
+  writeDatabase(nlohmann::json::array({ FomodDbEntry(42, "Collection", { option }).toJson() }));
+  auto finder = makeFinder();
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  EXPECT_EQ(finder.view().suggestedCount, 1);
+  EXPECT_EQ(finder.view().mods[0].options[0].reason, SuggestionReason::Masters);
+
+  // An option is treated as installed when any of its plugins is installed.
+  mInstalled.plugins.insert("standalone.esp");
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  EXPECT_EQ(finder.view().suggestedCount, 0);
+}
+
+TEST_F(PatchFinderTest, PluginNamesCompareWithoutCase)
+{
+  writeDatabase(nlohmann::json::array({ FomodDbEntry(
+      42, "Collection", { FomodOption("Patch", "Patch.ESP", { "master.ESM" }, "Step", "Group") })
+          .toJson() }));
+  auto finder = makeFinder();
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  EXPECT_EQ(finder.view().suggestedCount, 1);
+  EXPECT_FALSE(finder.view().mods[0].options[0].alreadyInstalled);
+  mInstalled.plugins.insert("patch.esp");
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  EXPECT_EQ(finder.view().suggestedCount, 0);
+  EXPECT_TRUE(finder.view({ false }).mods[0].options[0].alreadyInstalled);
+}
+
+TEST_F(PatchFinderTest, DeselectedOptionsFormTheirOwnTier)
+{
+  std::vector<FomodOption> options { { "Off", "off.esp", { "Master.esm" }, "", "", SelectionState::Deselected },
+    { "Off, not usable", "nope.esp", { "Missing.esm" }, "", "", SelectionState::Deselected } };
+  writeDatabase(nlohmann::json::array({ FomodDbEntry(42, "Collection", options).toJson() }));
+  auto finder = makeFinder();
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  const auto view = finder.view();
+  EXPECT_EQ(view.suggestedCount, 0);
+  EXPECT_EQ(view.deselectedCount, 1);
+  EXPECT_TRUE(view.mods.empty());
+
+  const auto deselected = finder.view({ true, "", SuggestionTier::Deselected });
+  ASSERT_EQ(deselected.mods.size(), 1);
+  ASSERT_EQ(deselected.mods[0].options.size(), 1);
+  EXPECT_EQ(deselected.mods[0].options[0].option.name, "Off");
+  EXPECT_EQ(deselected.mods[0].options[0].tier, SuggestionTier::Deselected);
+
+  // Deselected suggestions can be dismissed like any other suggestion.
+  EXPECT_TRUE(finder.apply({ PatchActionKind::Dismiss, deselected.mods[0].options[0].handle }).completed);
+  EXPECT_EQ(finder.view().deselectedCount, 0);
+}
+
+TEST_F(PatchFinderTest, OptionsWithoutPluginOrConditionMatchInstalledModNames)
+{
+  std::vector<FomodOption> options { { "Ordinator", "", {}, "", "" }, { "Patch for Immersive Armors", "", {}, "", "" },
+    { "Lux", "", {}, "", "" }, // Too short to be distinctive.
+    { "Collection extras", "", {}, "", "" }, // Names the FOMOD itself.
+    { "Ordinator", "", {}, "", "", SelectionState::Selected }, // Already chosen.
+    { "Unrelated thing", "", {}, "", "" } };
+  writeDatabase(nlohmann::json::array({ FomodDbEntry(42, "Collection Extras", options).toJson() }));
+  mInstalled.modNames = { "Ordinator - Perks of Skyrim", "Immersive Armors", "Lux", "Collection Extras" };
+  auto finder         = makeFinder();
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+
+  EXPECT_EQ(finder.view().suggestedCount, 0);
+  const auto possible = finder.view({ true, "", SuggestionTier::Possible });
+  EXPECT_EQ(possible.possibleCount, 2);
+  ASSERT_EQ(possible.mods.size(), 1);
+  ASSERT_EQ(possible.mods[0].options.size(), 2);
+  EXPECT_EQ(possible.mods[0].options[0].reason, SuggestionReason::Name);
+  EXPECT_EQ(possible.mods[0].options[0].matchedModName, "Ordinator - Perks of Skyrim");
+  EXPECT_EQ(possible.mods[0].options[1].matchedModName, "Immersive Armors");
+}
+
+TEST_F(PatchFinderTest, NewMarksOptionsThatStartedToQualifySinceTheLastRefresh)
+{
+  std::vector<FomodOption> options { { "Old", "old.esp", { "Master.esm" }, "", "" },
+    { "Unlocked", "unlocked.esp", { "Later.esm" }, "", "" } };
+  writeDatabase(nlohmann::json::array({ FomodDbEntry(42, "Collection", options).toJson() }));
+  auto finder = makeFinder();
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  EXPECT_EQ(finder.view().newCount, 0); // The first refresh is the baseline.
+
+  mInstalled.plugins.insert("Later.esm");
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  auto query    = PatchQuery {};
+  query.newOnly = true;
+  const auto fresh = finder.view(query);
+  EXPECT_EQ(fresh.newCount, 1);
+  ASSERT_EQ(fresh.mods.size(), 1);
+  ASSERT_EQ(fresh.mods[0].options.size(), 1);
+  EXPECT_EQ(fresh.mods[0].options[0].option.name, "Unlocked");
+
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  EXPECT_EQ(finder.view().newCount, 0);
+}
+
+TEST_F(PatchFinderTest, OptionsOfANewlyRecordedFomodAreNotNew)
+{
+  writeDatabase(nlohmann::json::array());
+  auto finder = makeFinder();
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  writeDatabase(database()); // The user just went through this FOMOD.
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  EXPECT_EQ(finder.view().suggestedCount, 1);
+  EXPECT_EQ(finder.view().newCount, 0);
+}
+
+TEST_F(PatchFinderTest, ReverseLookupFindsOptionsThatNameAPlugin)
+{
+  StoredTypePattern recommended { "Recommended", { "And", { { "Target.esp", "Active" } }, {}, {} } };
+  std::vector<FomodOption> options { { "By master", "a.esp", { "TARGET.esp" }, "", "", SelectionState::Selected },
+    { "By condition", "", {}, "", "", SelectionState::Available, { recommended } },
+    { "By second plugin", "b.esp", { "Other.esm" }, "", "", SelectionState::Available, {},
+        { { "b.esp", { "Other.esm" } }, { "c.esp", { "Target.esp" } } } },
+    { "Unrelated", "d.esp", { "Master.esm" }, "", "" } };
+  writeDatabase(nlohmann::json::array({ FomodDbEntry(42, "Collection", options).toJson() }));
+  auto finder = makeFinder();
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+
+  auto query              = PatchQuery {};
+  query.referencedPlugins = { "target.esp" };
+  const auto view         = finder.view(query);
+  ASSERT_EQ(view.mods.size(), 1);
+  ASSERT_EQ(view.mods[0].options.size(), 3);
+  EXPECT_EQ(view.mods[0].options[0].option.name, "By master");
+  EXPECT_EQ(view.mods[0].options[1].option.name, "By condition");
+  EXPECT_EQ(view.mods[0].options[2].option.name, "By second plugin");
+}

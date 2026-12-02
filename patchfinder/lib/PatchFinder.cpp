@@ -1,5 +1,6 @@
 #include "PatchFinder.h"
 #include "../../share/FOMODData/FomodDB.h"
+#include "NameMatcher.h"
 
 #include <QCoreApplication>
 #include <QSaveFile>
@@ -45,19 +46,95 @@ void saveDismissed(const string& basePath, const unordered_set<string>& dismisse
             .toStdString());
 }
 
-bool isSuggested(const FomodOption& option, const PatchFinderInputs::InstalledState& installed)
+string lower(const string& value)
 {
-  if (option.selectionState != SelectionState::Available && option.selectionState != SelectionState::Unknown)
-    return false;
-  if (!option.fileName.empty()
-      && installed.plugins.contains(option.fileName.substr(option.fileName.find_last_of("/\\") + 1)))
-    return false;
+  return QString::fromStdString(value).toLower().toStdString();
+}
 
-  const bool mastersMatch = !option.fileName.empty() && !option.masters.empty()
-      && ranges::all_of(option.masters, [&](const string& master) { return installed.plugins.contains(master); });
-  const auto type
-      = installed.resolve ? ConditionEvaluator::resolveMatchingType(option.typePatterns, installed.resolve) : string {};
-  return mastersMatch || type == "Recommended" || type == "Required";
+string baseName(const string& path)
+{
+  return path.substr(path.find_last_of("/\\") + 1);
+}
+
+bool hasEvaluableConditions(const FomodOption& option)
+{
+  return ranges::any_of(option.typePatterns, [](const StoredTypePattern& pattern) {
+    return !pattern.dependencies.fileDependencies.empty() || !pattern.dependencies.nestedDependencies.empty();
+  });
+}
+
+void collectConditionFiles(const StoredDependencies& dependencies, vector<string>& files)
+{
+  for (const auto& file : dependencies.fileDependencies)
+    files.push_back(file.file);
+  for (const auto& nested : dependencies.nestedDependencies)
+    collectConditionFiles(nested, files);
+}
+
+// True when a plugin of the option, or a FOMOD condition of the option, names one of the plugins.
+bool references(const FomodOption& option, const unordered_set<string>& lowerPlugins)
+{
+  for (const auto& plugin : option.plugins)
+    for (const auto& master : plugin.masters)
+      if (lowerPlugins.contains(lower(master)))
+        return true;
+  vector<string> files;
+  for (const auto& pattern : option.typePatterns)
+    collectConditionFiles(pattern.dependencies, files);
+  return ranges::any_of(files, [&](const string& file) { return lowerPlugins.contains(lower(baseName(file))); });
+}
+
+struct Classification {
+  bool alreadyInstalled   = false;
+  SuggestionTier tier     = SuggestionTier::None;
+  SuggestionReason reason = SuggestionReason::None;
+  string matchedModName;
+};
+
+Classification classify(const FomodOption& option, const string& ownerName, const unordered_set<string>& installed,
+    const PluginStateResolver& resolve, const NameMatcher& names)
+{
+  // Any installed plugin of the option means the option (or a part of it) is already in the setup.
+  if (ranges::any_of(option.plugins,
+          [&](const OptionPlugin& plugin) { return installed.contains(lower(baseName(plugin.fileName))); }))
+    return { true };
+  if (option.selectionState == SelectionState::Selected)
+    return {};
+
+  auto reason = SuggestionReason::None;
+  if (ranges::any_of(option.plugins, [&](const OptionPlugin& plugin) {
+        return !plugin.masters.empty() && ranges::all_of(plugin.masters, [&](const string& master) {
+          return installed.contains(lower(master));
+        });
+      })) {
+    reason = SuggestionReason::Masters;
+  } else if (resolve) {
+    const auto type = ConditionEvaluator::resolveMatchingType(option.typePatterns, resolve);
+    if (type == "Recommended" || type == "Required")
+      reason = SuggestionReason::Conditions;
+  }
+  if (reason != SuggestionReason::None)
+    return { false,
+      option.selectionState == SelectionState::Deselected ? SuggestionTier::Deselected : SuggestionTier::Suggested,
+      reason, {} };
+
+  if (option.selectionState == SelectionState::Deselected || !option.plugins.empty()
+      || hasEvaluableConditions(option))
+    return {};
+  auto matched = names.match(option.name, ownerName);
+  if (matched.empty())
+    return {};
+  return { false, SuggestionTier::Possible, SuggestionReason::Name, std::move(matched) };
+}
+
+string entryKey(const PatchModRow& mod)
+{
+  return to_string(mod.modId) + "\n" + mod.displayName;
+}
+
+string optionKey(const PatchModRow& mod, const FomodOption& option)
+{
+  return entryKey(mod) + "\n" + option.step + "\n" + option.group + "\n" + option.name;
 }
 } // namespace
 
@@ -95,7 +172,7 @@ PatchActionResult PatchFinder::apply(PatchAction action)
     if (action.kind == PatchActionKind::Dismiss) {
       const auto& mod    = mMods[action.handle.mod];
       const auto& option = mod.options[action.handle.option];
-      if (!option.suggested || option.dismissed)
+      if (option.tier == SuggestionTier::None || option.dismissed)
         return { false, false,
           QCoreApplication::translate("PatchFinder", "This patch is not an undismissed suggestion.").toStdString() };
       auto dismissed = loadDismissed(mBasePath);
@@ -151,14 +228,39 @@ void PatchFinder::refresh()
   auto installed       = mInputs.captureInstalled();
   if (installed.resolve)
     installed.resolve = makeCachedResolver(std::move(installed.resolve));
+  unordered_set<string> installedPlugins;
+  for (const auto& plugin : installed.plugins)
+    installedPlugins.insert(lower(plugin));
+  const NameMatcher names(installed.modNames);
+
+  // "New" compares against the previous successful refresh. A FOMOD that was not recorded then is not new:
+  // the user has just gone through it.
+  unordered_set<string> previousEntries;
+  unordered_set<string> previousQualifying;
+  if (mRevision > 0) {
+    for (const auto& mod : mMods) {
+      previousEntries.insert(entryKey(mod));
+      for (const auto& option : mod.options)
+        if (option.tier != SuggestionTier::None && !option.dismissed)
+          previousQualifying.insert(optionKey(mod, option.option));
+    }
+  }
+
   vector<PatchModRow> mods;
   const auto revision = mRevision + 1;
   const auto entries  = database ? database->getEntries() : FOMODDBEntries {};
   for (const auto& entry : entries) {
     PatchModRow row { entry->getModId(), entry->getDisplayName(), {} };
+    const bool entryExisted = previousEntries.contains(entryKey(row));
     for (const auto& option : entry->getOptions()) {
-      row.options.push_back({ { revision, mods.size(), row.options.size() }, option, isSuggested(option, installed),
-          dismissed.contains(dismissKey(row.modId, option)) });
+      auto result = classify(option, row.displayName, installedPlugins, installed.resolve, names);
+      PatchOptionRow optionRow { { revision, mods.size(), row.options.size() }, option,
+        result.tier == SuggestionTier::Suggested, dismissed.contains(dismissKey(row.modId, option)), result.tier,
+        result.reason, std::move(result.matchedModName) };
+      optionRow.alreadyInstalled = result.alreadyInstalled;
+      optionRow.isNew            = entryExisted && optionRow.tier != SuggestionTier::None && !optionRow.dismissed
+          && !previousQualifying.contains(optionKey(row, option));
+      row.options.push_back(std::move(optionRow));
     }
     mods.push_back(std::move(row));
   }
@@ -182,19 +284,44 @@ PatchView PatchFinder::view(const PatchQuery& query) const
   result.canRescan   = !mBusy && static_cast<bool>(mInputs.rescan);
   const auto filter  = QString::fromStdString(query.filter).toLower();
   const auto matches = [&](const string& value) { return QString::fromStdString(value).toLower().contains(filter); };
+  unordered_set<string> referenced;
+  for (const auto& plugin : query.referencedPlugins)
+    referenced.insert(lower(plugin));
   for (const auto& mod : mMods) {
     PatchModRow row { mod.modId, mod.displayName, {} };
     bool hasSuggestion = false;
     for (const auto& option : mod.options) {
-      if (option.suggested && !option.dismissed) {
-        ++result.suggestedCount;
-        hasSuggestion = true;
+      const bool open = option.tier != SuggestionTier::None && !option.dismissed;
+      if (open) {
+        switch (option.tier) {
+        case SuggestionTier::Suggested:
+          ++result.suggestedCount;
+          hasSuggestion = true;
+          break;
+        case SuggestionTier::Deselected:
+          ++result.deselectedCount;
+          break;
+        case SuggestionTier::Possible:
+          ++result.possibleCount;
+          break;
+        default:
+          break;
+        }
+        if (option.isNew)
+          ++result.newCount;
       }
-      if (query.suggestionsOnly && (!option.suggested || option.dismissed))
+      bool include = true;
+      if (!referenced.empty())
+        include = references(option.option, referenced);
+      else if (query.newOnly)
+        include = open && option.isNew;
+      else if (query.suggestionsOnly)
+        include = open && option.tier == query.tier;
+      if (!include)
         continue;
       const auto& value = option.option;
       if (filter.isEmpty() || matches(mod.displayName) || matches(value.name) || matches(value.fileName)
-          || ranges::any_of(value.masters, matches))
+          || ranges::any_of(value.masters, matches) || matches(option.matchedModName))
         row.options.push_back(option);
     }
     if (hasSuggestion)
