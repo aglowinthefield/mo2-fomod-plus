@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -61,6 +62,7 @@ struct PatchModRow {
   int modId;
   std::string displayName;
   std::vector<PatchOptionRow> options;
+  std::string archiveStamp; // Of the recorded entry. Empty for entries recorded before stamps existed.
 };
 
 struct PatchQuery {
@@ -116,6 +118,20 @@ struct PatchView {
   bool canRescan                = true;
 };
 
+// An installed MO2 mod, as findModForEntry sees it.
+struct ModCandidate {
+  std::string name;
+  int nexusId = 0;
+  std::string archiveStamp; // Of the mod's archive in the downloads folder. Empty when unknown.
+  bool hasFomodChoices = false; // FOMOD Plus stored choices for the mod.
+};
+
+// Finds the installed mod of a fomod.db entry. Several mods can have the same Nexus ID (a main file and a patches
+// FOMOD from one Nexus page), so: the same archive wins; else, among mods with the Nexus ID or the FOMOD name,
+// a mod with FOMOD choices, then a mod with the name, wins. Returns nothing when no mod matches.
+[[nodiscard]] std::optional<std::size_t> findModForEntry(
+    const std::vector<ModCandidate>& mods, int modId, const std::string& displayName, const std::string& archiveStamp);
+
 // One block of the Patch Finder list: the mods whose highest open tier is `tier`.
 struct PatchSection {
   SuggestionTier tier = SuggestionTier::None;
@@ -135,7 +151,7 @@ struct PatchFinderInputs {
     std::vector<std::string> modNames; // For name matching of options with no plugin and no condition.
   };
   std::function<InstalledState()> captureInstalled;
-  std::function<bool(int modId, const std::string& displayName)> reinstall;
+  std::function<bool(int modId, const std::string& displayName, const std::string& archiveStamp)> reinstall;
   std::function<bool(FomodDB& workspace)> rescan;
 };
 

@@ -40,6 +40,7 @@ protected:
   bool mCaptureFails = false;
   int mCaptures      = 0;
   std::function<bool(int, const std::string&)> mReinstall;
+  std::function<void(const std::string&)> mReinstallStamp;
   std::function<bool(FomodDB&)> mRescan;
   PatchFinderInputs::InstalledState mInstalled { { "Master.esm" }, [](const std::string&) { return "Missing"; } };
 
@@ -64,7 +65,11 @@ protected:
         throw std::runtime_error("MO2 facts unavailable");
       return mInstalled;
     };
-    inputs.reinstall = [this](int id, const std::string& name) { return mReinstall(id, name); };
+    inputs.reinstall = [this](int id, const std::string& name, const std::string& stamp) {
+      if (mReinstallStamp)
+        mReinstallStamp(stamp);
+      return mReinstall(id, name);
+    };
     inputs.rescan    = [this](FomodDB& workspace) { return mRescan(workspace); };
     return PatchFinder(mDirectory.path().toStdString(), std::move(inputs));
   }
@@ -616,4 +621,44 @@ TEST_F(PatchFinderTest, WaitingOptionsSkipTheOwnFomodAndOptionsWithMissingMaster
 
   // The same mod name without a Nexus ID is also the own FOMOD.
   EXPECT_EQ(finder.view(PatchQuery::waitingFor({ "new.esp" }, 0, "older mod")).mods.size(), 0);
+}
+
+TEST(FindModForEntry, PrefersTheModWithTheSameArchive)
+{
+  const std::vector<ModCandidate> mods { { "Midwood Isle", 10, "main.7z|1|1", false },
+    { "Midwood Isle Patches", 10, "patches.7z|2|2", true } };
+  EXPECT_EQ(findModForEntry(mods, 10, "Whatever", "patches.7z|2|2"), 1);
+}
+
+TEST(FindModForEntry, PrefersAModWithFomodChoicesAmongModsWithTheSameNexusId)
+{
+  // A Nexus page with a main file (installed without FOMOD) and a patches FOMOD. No archive stamp yet.
+  const std::vector<ModCandidate> mods { { "Other", 3, "", true }, { "Midwood Isle", 10, "", false },
+    { "Midwood Isle - Patch Hub", 10, "", true } };
+  EXPECT_EQ(findModForEntry(mods, 10, "Midwood Isle Patches", ""), 2);
+}
+
+TEST(FindModForEntry, UsesTheNameWhenTheNexusIdDoesNotDecide)
+{
+  const std::vector<ModCandidate> mods { { "First FOMOD", 10, "", true }, { "midwood isle patches", 10, "", true } };
+  EXPECT_EQ(findModForEntry(mods, 10, "Midwood Isle Patches", ""), 1);
+  // Without a Nexus ID, only the name can match.
+  EXPECT_EQ(findModForEntry(mods, 0, "Midwood Isle Patches", ""), 1);
+  EXPECT_EQ(findModForEntry(mods, 0, "Unknown", ""), std::nullopt);
+  EXPECT_EQ(findModForEntry(mods, 99, "Unknown", ""), std::nullopt);
+}
+
+TEST_F(PatchFinderTest, ReinstallGetsTheArchiveStampOfTheEntry)
+{
+  FomodDbEntry entry(42, "Patch collection", { FomodOption("Useful patch", "patch.esp", { "Master.esm" }, "", "") });
+  entry.setArchiveStamp("patches.7z|2|2");
+  writeDatabase(nlohmann::json::array({ entry.toJson() }));
+  std::string stamp;
+  mReinstall  = [&](int, const std::string&) { return true; };
+  mReinstallStamp = [&](const std::string& value) { stamp = value; };
+  auto finder = makeFinder();
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  const auto handle = finder.view().mods[0].options[0].handle;
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Reinstall, handle }).completed);
+  EXPECT_EQ(stamp, "patches.7z|2|2");
 }

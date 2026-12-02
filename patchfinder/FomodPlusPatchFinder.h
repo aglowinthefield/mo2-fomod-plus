@@ -76,7 +76,7 @@ private:
   void onRescanClicked();
   void populateSuggested(QWidget* container, const QString& filter) const;
   void populateBrowseTree(QTreeWidget* tree, const QString& filter) const;
-  bool reinstall(int modId, const std::string& displayName);
+  bool reinstall(int modId, const std::string& displayName, const std::string& entryStamp);
   bool rescan(FomodDB& workspace);
 
   [[nodiscard]] bool settingEnabled(const QString& key) const;

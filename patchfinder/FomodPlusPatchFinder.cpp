@@ -79,7 +79,9 @@ bool FomodPlusPatchFinder::init(IOrganizer* organizer)
     };
     return installed;
   };
-  inputs.reinstall = [this](int modId, const std::string& displayName) { return reinstall(modId, displayName); };
+  inputs.reinstall = [this](int modId, const std::string& displayName, const std::string& entryStamp) {
+    return reinstall(modId, displayName, entryStamp);
+  };
   inputs.rescan    = [this](FomodDB& workspace) { return rescan(workspace); };
   mPatchFinder     = std::make_unique<PatchFinder>(mOrganizer->basePath().toStdString(), std::move(inputs));
   mOrganizer->onUserInterfaceInitialized([this](QMainWindow* window) {
@@ -863,39 +865,37 @@ void FomodPlusPatchFinder::showFindForModDialog() const
 
 // ── Reinstall Action ────────────────────────────────────────────────────────
 
-bool FomodPlusPatchFinder::reinstall(int modId, const std::string& displayName)
+bool FomodPlusPatchFinder::reinstall(int modId, const std::string& displayName, const std::string& entryStamp)
 {
   logMessage(DEBUG, "Reinstall requested for: " + displayName);
 
-  if (!mOrganizer->modList())
+  auto* modList = mOrganizer->modList();
+  if (!modList)
     throw std::runtime_error(tr("The MO2 mod or plugin list is unavailable.").toStdString());
 
-  // Look up the mod by Nexus mod ID first, fall back to display name
-  MOBase::IModInterface* targetMod = nullptr;
-  const int targetModId            = modId;
-
-  for (const auto& modName : mOrganizer->modList()->allMods()) {
-    auto* mod = mOrganizer->modList()->getMod(modName);
+  // Several mods can have the Nexus ID of the entry (a main file and a patches FOMOD from one Nexus page).
+  // findModForEntry prefers the same archive, then a mod with FOMOD choices, then the FOMOD name.
+  std::vector<MOBase::IModInterface*> mods;
+  std::vector<ModCandidate> candidates;
+  for (const auto& modName : modList->allMods()) {
+    auto* mod = modList->getMod(modName);
     if (mod == nullptr)
       continue;
-
-    if (targetModId > 0 && mod->nexusId() == targetModId) {
-      targetMod = mod;
-      break;
+    ModCandidate candidate { mod->name().toStdString(), mod->nexusId(), {}, false };
+    if (!entryStamp.empty() && !mod->installationFile().isEmpty()) {
+      const auto file = mod->installationFile();
+      candidate.archiveStamp
+          = archiveStamp(QDir(file).isAbsolute() ? file : mOrganizer->downloadsPath() + "/" + file);
     }
+    const auto choices = mod->pluginSetting(QString::fromLatin1(StringConstants::Plugin::NAME.data()), "fomod", 0);
+    candidate.hasFomodChoices = choices.isValid() && choices.toString().contains(QStringLiteral("\"steps\""));
+    mods.push_back(mod);
+    candidates.push_back(std::move(candidate));
   }
-
-  // Fall back to display name matching
-  if (targetMod == nullptr) {
-    const auto targetName = QString::fromStdString(displayName);
-    for (const auto& modName : mOrganizer->modList()->allMods()) {
-      auto* mod = mOrganizer->modList()->getMod(modName);
-      if (mod != nullptr && mod->name() == targetName) {
-        targetMod = mod;
-        break;
-      }
-    }
-  }
+  const auto found = findModForEntry(candidates, modId, displayName, entryStamp);
+  MOBase::IModInterface* targetMod = found ? mods[*found] : nullptr;
+  if (targetMod != nullptr)
+    logMessage(INFO, "Reinstall target: " + targetMod->name().toStdString());
 
   if (targetMod == nullptr) {
     QMessageBox::warning(mDialog, tr("Mod Not Found"),

@@ -181,7 +181,7 @@ PatchActionResult PatchFinder::apply(PatchAction action)
       result.completed = true;
     } else if (action.kind == PatchActionKind::Reinstall) {
       const auto& mod  = mMods[action.handle.mod];
-      result.completed = mInputs.reinstall(mod.modId, mod.displayName);
+      result.completed = mInputs.reinstall(mod.modId, mod.displayName, mod.archiveStamp);
     } else if (action.kind == PatchActionKind::Rescan) {
       auto workspace = [&] {
         try {
@@ -250,7 +250,7 @@ void PatchFinder::refresh()
   const auto revision = mRevision + 1;
   const auto entries  = database ? database->getEntries() : FOMODDBEntries {};
   for (const auto& entry : entries) {
-    PatchModRow row { entry->getModId(), entry->getDisplayName(), {} };
+    PatchModRow row { entry->getModId(), entry->getDisplayName(), {}, entry->getArchiveStamp() };
     const bool entryExisted = previousEntries.contains(entryKey(row));
     for (const auto& option : entry->getOptions()) {
       auto result = classify(option, row.displayName, installedPlugins, installed.resolve, names);
@@ -296,7 +296,7 @@ PatchView PatchFinder::view(const PatchQuery& query) const
   for (const auto& mod : mMods) {
     const bool excluded = (query.excludeModId > 0 && mod.modId == query.excludeModId)
         || (!excludeName.empty() && lower(mod.displayName) == excludeName);
-    PatchModRow row { mod.modId, mod.displayName, {} };
+    PatchModRow row { mod.modId, mod.displayName, {}, mod.archiveStamp };
     bool hasSuggestion = false;
     for (const auto& option : mod.options) {
       const bool open = option.tier != SuggestionTier::None && !option.dismissed;
@@ -363,5 +363,32 @@ vector<PatchSection> suggestionSections(const PatchView& view)
   }
   std::erase_if(sections, [](const PatchSection& section) { return section.mods.empty(); });
   return sections;
+}
+#pragma endregion
+
+#pragma region Mod Lookup
+optional<size_t> findModForEntry(
+    const vector<ModCandidate>& mods, const int modId, const string& displayName, const string& archiveStamp)
+{
+  if (!archiveStamp.empty())
+    for (size_t i = 0; i < mods.size(); ++i)
+      if (mods[i].archiveStamp == archiveStamp)
+        return i;
+
+  const auto name = lower(displayName);
+  optional<size_t> best;
+  int bestScore = 0;
+  for (size_t i = 0; i < mods.size(); ++i) {
+    const bool sameId   = modId > 0 && mods[i].nexusId == modId;
+    const bool sameName = !name.empty() && lower(mods[i].name) == name;
+    if (!sameId && !sameName)
+      continue;
+    const int score = (mods[i].hasFomodChoices ? 2 : 0) + (sameName ? 1 : 0);
+    if (!best || score > bestScore) {
+      best      = i;
+      bestScore = score;
+    }
+  }
+  return best;
 }
 #pragma endregion
