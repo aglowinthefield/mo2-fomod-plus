@@ -17,14 +17,17 @@ Supports all features of the original FOMOD installer, and adds a few new ones.
 - Patch Finder (beta, Tools menu): finds options in FOMODs you installed earlier that now fit your mod setup.
   - After each mod install, a message lists the earlier FOMOD options that the new mod makes useful.
   - Open suggestions show in the MO2 notification area.
-  - Lists options you turned off during install that now apply, and possible matches by name.
+  - Sections: "Suggested" (the FOMOD conditions now recommend the option), "All Masters Present" (all masters of a
+    plugin of the option are installed) and "Name Matched" (only the option name matches an installed mod).
+    Options that you turned off during install are in the section of their match, and their reason says so.
   - "Find Options for Mod..." lists every tracked FOMOD option that names a plugin of an installed mod.
   - "Reinstall Mod" replaces the existing mod, restores your earlier choices, and marks the listed options in
     yellow. The Patch Finder window stays open during the install.
-  - Right-click an option to dismiss it. A dismissed option comes back by itself when what it matches changes
+  - Right-click an option to dismiss it, with an optional note that says why. A dismissed option comes back by itself when what it matches changes
     (for example an update of the mod that it patches), or when it matches a new mod. "Dismissed (N)..." lists
-    the dismissed options and restores them. You can also right-click a dismissed option in
-    "Browse all tracked options" to restore it.
+    the dismissed options with their notes. There you can restore them and edit the notes (double-click an
+    option, or use "Edit Note..."). You can also right-click a dismissed option in "Browse all tracked options"
+    to restore it or edit its note.
   - FOMODs with the same Nexus ID but different names (for example a main file and a patches file) are recorded
     apart. When an update replaces a mod and its FOMOD has a new name, the record of the old archive is removed
     (only if the old archive is still in the downloads folder).

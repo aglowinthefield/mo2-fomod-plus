@@ -9,7 +9,10 @@ A FOMOD option that qualifies as a potential addition for the current mod setup.
 _Avoid_: Available patch (as a synonym for a suggestion)
 
 **Turned-off suggestion**:
-An option the user deselected during install that now qualifies as a patch suggestion. It is listed apart from other suggestions because some deselections are deliberate.
+An option the user deselected during install that now qualifies as a patch suggestion. It uses the same match test as other suggestions, so it is listed in the **section** of its match. Its reason text says that the user turned it off, because some deselections are deliberate.
+
+**Section**:
+A block of the Patch Finder list, by what the option matches: "Suggested" (its FOMOD conditions now give Recommended or Required), "All Masters Present" (all masters of one of its plugins are installed) and "Name Matched" (a possible match). Each mod shows once, in its highest section.
 
 **Possible match**:
 An option with no plugin file and no evaluable condition whose name matches an installed mod by whole words. It is a weak signal and never appears in MO2 notifications.
@@ -18,7 +21,7 @@ An option with no plugin file and no evaluable condition whose name matches an i
 A suggestion, turned-off suggestion or possible match that qualifies now but did not qualify at the previous successful refresh. Options of a FOMOD that was not recorded at the previous refresh are never new.
 
 **Dismissal**:
-A user's choice to hide an option from the suggestions list without removing it from browsing or changing its eligibility. A dismissal stays only while the option's **match** stays the same; when the match changes, the option is a suggestion again. A dismissal stored by an older version has no match and stays until the user restores it.
+A user's choice to hide an option from the suggestions list without removing it from browsing or changing its eligibility. A dismissal stays only while the option's **match** stays the same; when the match changes, the option is a suggestion again. A dismissal stored by an older version has no match and stays until the user restores it. A dismissal can have a note from the user that says why.
 _Avoid_: Deselection (a choice not to install an option, rather than a choice to hide a suggestion)
 
 **Match**:

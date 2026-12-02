@@ -21,11 +21,13 @@ struct PatchHandle {
 };
 
 // Restore removes the dismissal of one option (by handle). RestoreAll removes every dismissal.
-enum class PatchActionKind { Refresh, Dismiss, Reinstall, Rescan, Restore, RestoreAll };
+// SetNote changes the note of a dismissed option.
+enum class PatchActionKind { Refresh, Dismiss, Reinstall, Rescan, Restore, RestoreAll, SetNote };
 
 struct PatchAction {
   PatchActionKind kind = PatchActionKind::Refresh;
   PatchHandle handle;
+  std::string note; // Dismiss and SetNote: why the user dismissed the option. Can be empty.
 };
 
 struct PatchActionResult {
@@ -61,6 +63,8 @@ struct PatchOptionRow {
   // What the option matches now: the plugins, conditions or mod name, with the mods that supply them.
   // A dismissal is kept only while this stays the same. Empty for tier None.
   std::string matchFingerprint;
+  // The note of the user's dismissal of this option, also when the dismissal has ended.
+  std::string dismissNote;
 };
 
 struct PatchModRow {
@@ -140,14 +144,25 @@ struct ModCandidate {
 [[nodiscard]] std::optional<std::size_t> findModForEntry(
     const std::vector<ModCandidate>& mods, int modId, const std::string& displayName, const std::string& archiveStamp);
 
-// One block of the Patch Finder list: the mods whose highest open tier is `tier`.
+// The blocks of the Patch Finder list, by what the option matches. An option that the user turned off during
+// install is in the block of its match. See GLOSSARY.md.
+enum class SuggestionSection {
+  None,
+  Recommended, // The FOMOD conditions of the option now give "Recommended" or "Required".
+  MastersPresent, // All masters of a plugin of the option are installed.
+  NameMatched, // Only the option name matches an installed mod.
+};
+
+[[nodiscard]] SuggestionSection sectionOf(const PatchOptionRow& row);
+
+// One block of the Patch Finder list: the mods whose highest open section is `kind`.
 struct PatchSection {
-  SuggestionTier tier = SuggestionTier::None;
+  SuggestionSection kind = SuggestionSection::None;
   std::vector<PatchModRow> mods;
 };
 
-// Puts each mod of `view` in one section only, the section of its highest tier (Suggested, then Deselected, then
-// Possible). The options of a mod keep all their tiers, highest first. Empty sections are left out.
+// Puts each mod of `view` in one section only, its highest section (Recommended, then MastersPresent, then
+// NameMatched). The options of a mod keep all their sections, highest first. Empty sections are left out.
 [[nodiscard]] std::vector<PatchSection> suggestionSections(const PatchView& view);
 
 // Only MO2 operations cross this seam; database/dismissal files remain real in tests.

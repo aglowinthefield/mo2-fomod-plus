@@ -567,35 +567,43 @@ TEST_F(PatchFinderTest, ReverseLookupFindsOptionsThatNameAPlugin)
   EXPECT_EQ(view.mods[0].options[2].option.name, "By second plugin");
 }
 
-TEST_F(PatchFinderTest, SectionsShowEachModOnceInItsHighestTier)
+TEST_F(PatchFinderTest, SectionsShowEachModOnceInItsHighestSection)
 {
-  const std::vector<FomodOption> both { { "Immersive Armors", "", {}, "", "" },
-    { "Off", "off.esp", { "Master.esm" }, "", "", SelectionState::Deselected } };
+  // Condition files: "cond.esp" must be active.
+  const std::vector<StoredTypePattern> recommended { { "Recommended",
+      StoredDependencies { "And", { { "cond.esp", "Active" } }, {}, {} } } };
   const std::vector<FomodOption> top { { "Ordinator", "", {}, "", "" },
-    { "Useful", "useful.esp", { "Master.esm" }, "", "" } };
+    { "Useful", "useful.esp", { "Master.esm" }, "", "" },
+    { "Recommended", "rec.esp", {}, "", "", SelectionState::Available, recommended } };
+  const std::vector<FomodOption> masters { { "Immersive Armors", "", {}, "", "" },
+    { "Off", "off.esp", { "Master.esm" }, "", "", SelectionState::Deselected } };
   const std::vector<FomodOption> nameOnly { { "Ordinator", "", {}, "", "" } };
-  writeDatabase(nlohmann::json::array({ FomodDbEntry(1, "Both", both).toJson(),
+  writeDatabase(nlohmann::json::array({ FomodDbEntry(1, "Masters", masters).toJson(),
       FomodDbEntry(2, "Top", top).toJson(), FomodDbEntry(3, "Name only", nameOnly).toJson() }));
   mInstalled.modNames = { "Ordinator - Perks of Skyrim", "Immersive Armors" };
+  mInstalled.resolve  = [](const std::string& file) { return file == "cond.esp" ? "Active" : "Missing"; };
   auto finder         = makeFinder();
   ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
 
   const auto sections = suggestionSections(finder.view(PatchQuery::allOpenTiers()));
   ASSERT_EQ(sections.size(), 3);
-  EXPECT_EQ(sections[0].tier, SuggestionTier::Suggested);
+  EXPECT_EQ(sections[0].kind, SuggestionSection::Recommended);
   ASSERT_EQ(sections[0].mods.size(), 1);
   EXPECT_EQ(sections[0].mods[0].displayName, "Top");
-  ASSERT_EQ(sections[0].mods[0].options.size(), 2);
-  EXPECT_EQ(sections[0].mods[0].options[0].option.name, "Useful"); // Highest tier first.
-  EXPECT_EQ(sections[0].mods[0].options[1].tier, SuggestionTier::Possible);
+  ASSERT_EQ(sections[0].mods[0].options.size(), 3);
+  EXPECT_EQ(sections[0].mods[0].options[0].option.name, "Recommended"); // Highest section first.
+  EXPECT_EQ(sections[0].mods[0].options[1].option.name, "Useful");
+  EXPECT_EQ(sectionOf(sections[0].mods[0].options[2]), SuggestionSection::NameMatched);
 
-  EXPECT_EQ(sections[1].tier, SuggestionTier::Deselected);
+  // An option that the user turned off is in the section of its match.
+  EXPECT_EQ(sections[1].kind, SuggestionSection::MastersPresent);
   ASSERT_EQ(sections[1].mods.size(), 1);
-  EXPECT_EQ(sections[1].mods[0].displayName, "Both");
+  EXPECT_EQ(sections[1].mods[0].displayName, "Masters");
   ASSERT_EQ(sections[1].mods[0].options.size(), 2);
   EXPECT_EQ(sections[1].mods[0].options[0].option.name, "Off");
+  EXPECT_EQ(sections[1].mods[0].options[0].tier, SuggestionTier::Deselected);
 
-  EXPECT_EQ(sections[2].tier, SuggestionTier::Possible);
+  EXPECT_EQ(sections[2].kind, SuggestionSection::NameMatched);
   ASSERT_EQ(sections[2].mods.size(), 1);
   EXPECT_EQ(sections[2].mods[0].displayName, "Name only");
 }
@@ -764,4 +772,48 @@ TEST_F(PatchFinderTest, VanillaIsNotAWordForNameMatching)
   auto finder         = makeFinder();
   ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
   EXPECT_EQ(finder.view().possibleCount, 0);
+}
+
+TEST_F(PatchFinderTest, DismissalKeepsAnEditableNote)
+{
+  writeDatabase(database());
+  auto finder = makeFinder();
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  ASSERT_TRUE(
+      finder.apply({ PatchActionKind::Dismiss, finder.view().mods[0].options[0].handle, "Not my load order" })
+          .completed);
+
+  auto query          = PatchQuery {};
+  query.dismissedOnly = true;
+  auto reopened       = makeFinder();
+  ASSERT_TRUE(reopened.apply({ PatchActionKind::Refresh }).completed);
+  auto dismissed = reopened.view(query);
+  ASSERT_EQ(dismissed.mods.size(), 1);
+  EXPECT_EQ(dismissed.mods[0].options[0].dismissNote, "Not my load order");
+
+  ASSERT_TRUE(reopened.apply({ PatchActionKind::SetNote, dismissed.mods[0].options[0].handle, "Changed" }).completed);
+  dismissed = reopened.view(query);
+  EXPECT_EQ(dismissed.mods[0].options[0].dismissNote, "Changed");
+  EXPECT_EQ(reopened.view().suggestedCount, 0); // Still dismissed.
+
+  // Only a dismissed option has a note.
+  ASSERT_TRUE(reopened.apply({ PatchActionKind::RestoreAll }).completed);
+  EXPECT_FALSE(reopened.apply({ PatchActionKind::SetNote, reopened.view().mods[0].options[0].handle, "x" }).completed);
+}
+
+TEST_F(PatchFinderTest, NoteOnAnOlderDismissalKeepsItHidden)
+{
+  writeDatabase(database());
+  std::ofstream(mDirectory.filePath("fomod-dismissed.json").toStdString()) << R"(["42:patch.esp"])";
+  auto finder = makeFinder();
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  auto query          = PatchQuery {};
+  query.dismissedOnly = true;
+  ASSERT_TRUE(
+      finder.apply({ PatchActionKind::SetNote, finder.view(query).mods[0].options[0].handle, "Old" }).completed);
+
+  mInstalled.origins = { { "master.esm", "Base@2.0" } };
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  EXPECT_EQ(finder.view().suggestedCount, 0);
+  EXPECT_EQ(finder.view(query).mods[0].options[0].dismissNote, "Old");
 }

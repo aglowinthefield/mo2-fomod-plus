@@ -42,6 +42,7 @@ constexpr int HandleRole    = Qt::UserRole;
 constexpr int DismissedRole = Qt::UserRole + 1;
 constexpr int OpenRole      = Qt::UserRole + 2;
 constexpr int KeyRole       = Qt::UserRole + 3; // Stays the same across refreshes, unlike the handle.
+constexpr int NoteRole      = Qt::UserRole + 4;
 
 QString optionKey(const PatchModRow& mod, const PatchOptionRow& row)
 {
@@ -608,14 +609,28 @@ void FomodPlusPatchFinder::setupPatchList() const
   });
 
   // Stats label at the bottom
-  const auto view  = mPatchFinder->view();
-  auto* statsLabel = new QLabel(
-      tr("%1 suggested patches across %2 mods, %3 turned off, %4 possible name matches, %5 dismissed")
-          .arg(static_cast<qulonglong>(view.suggestedCount))
-          .arg(static_cast<qulonglong>(view.suggestedModCount))
-          .arg(static_cast<qulonglong>(view.deselectedCount))
-          .arg(static_cast<qulonglong>(view.possibleCount))
-          .arg(static_cast<qulonglong>(view.dismissedCount)),
+  const auto view = mPatchFinder->view();
+  qulonglong recommended = 0, masters = 0, named = 0;
+  for (const auto& mod : mPatchFinder->view(PatchQuery::allOpenTiers()).mods)
+    for (const auto& row : mod.options)
+      switch (sectionOf(row)) {
+      case SuggestionSection::Recommended:
+        ++recommended;
+        break;
+      case SuggestionSection::MastersPresent:
+        ++masters;
+        break;
+      case SuggestionSection::NameMatched:
+        ++named;
+        break;
+      default:
+        break;
+      }
+  auto* statsLabel = new QLabel(tr("%1 suggested, %2 with all masters present, %3 name matched, %4 dismissed")
+                                    .arg(recommended)
+                                    .arg(masters)
+                                    .arg(named)
+                                    .arg(static_cast<qulonglong>(view.dismissedCount)),
       mDialog);
   statsLabel->setVisible(view.freshness != PatchFreshness::Unavailable);
   statsLabel->setAlignment(Qt::AlignRight);
@@ -624,15 +639,15 @@ void FomodPlusPatchFinder::setupPatchList() const
 
 // ── Populate Suggested Patches ──────────────────────────────────────────────
 
-QString FomodPlusPatchFinder::tierTitle(const SuggestionTier tier)
+QString FomodPlusPatchFinder::sectionTitle(const SuggestionSection section)
 {
-  switch (tier) {
-  case SuggestionTier::Suggested:
+  switch (section) {
+  case SuggestionSection::Recommended:
     return tr("Suggested");
-  case SuggestionTier::Deselected:
-    return tr("Turned off during install, now applies");
-  case SuggestionTier::Possible:
-    return tr("Possible name match");
+  case SuggestionSection::MastersPresent:
+    return tr("All Masters Present");
+  case SuggestionSection::NameMatched:
+    return tr("Name Matched");
   default:
     return {};
   }
@@ -641,14 +656,14 @@ QString FomodPlusPatchFinder::tierTitle(const SuggestionTier tier)
 void FomodPlusPatchFinder::addSectionHeader(QWidget* container, QLayout* layout, const PatchSection& section)
 {
   QString hint;
-  switch (section.tier) {
-  case SuggestionTier::Suggested:
-    hint = tr("Options you did not choose. Their plugin masters or FOMOD conditions now match your setup.");
+  switch (section.kind) {
+  case SuggestionSection::Recommended:
+    hint = tr("Options you did not choose. Their FOMOD conditions now recommend them for your setup.");
     break;
-  case SuggestionTier::Deselected:
-    hint = tr("Options you turned off during install. Their plugin masters or FOMOD conditions now match your setup.");
+  case SuggestionSection::MastersPresent:
+    hint = tr("Options you did not choose. All masters of one of their plugins are now installed.");
     break;
-  case SuggestionTier::Possible:
+  case SuggestionSection::NameMatched:
     hint = tr("Options with no plugin and no condition to check. Only their name matches an installed mod. "
               "Verify these yourself.");
     break;
@@ -665,7 +680,7 @@ void FomodPlusPatchFinder::addSectionHeader(QWidget* container, QLayout* layout,
   headerLayout->setSpacing(2);
 
   auto* title = new QLabel(tr("%1 (%2 mods, %3 options)")
-                               .arg(tierTitle(section.tier))
+                               .arg(sectionTitle(section.kind))
                                .arg(static_cast<qulonglong>(section.mods.size()))
                                .arg(static_cast<qulonglong>(options)),
       header);
@@ -756,8 +771,8 @@ void FomodPlusPatchFinder::populateSuggested(QWidget* container, const QString& 
 
         // Option name as primary label
         auto nameText = QString::fromStdString(option->name);
-        if (row.tier != section.tier)
-          nameText += "  [" + tierTitle(row.tier) + "]";
+        if (sectionOf(row) != section.kind)
+          nameText += "  [" + sectionTitle(sectionOf(row)) + "]";
         auto* nameLabel = new QLabel(nameText, optionWidget);
         optionLayout->addWidget(nameLabel);
 
@@ -791,14 +806,15 @@ void FomodPlusPatchFinder::populateSuggested(QWidget* container, const QString& 
         optionWidget->setContextMenuPolicy(Qt::CustomContextMenu);
         const auto optionHandle = row.handle;
         connect(optionWidget, &QWidget::customContextMenuRequested, mDialog,
-            [this, optionHandle, optionWidget, canModify = view.canModify](const QPoint& pos) {
+            [this, optionHandle, optionWidget, canModify = view.canModify, oldNote = row.dismissNote](
+                const QPoint& pos) {
               QMenu menu;
-              auto* dismissAction = menu.addAction(tr("Dismiss"));
+              auto* dismissAction = menu.addAction(tr("Dismiss..."));
               dismissAction->setEnabled(canModify);
               dismissAction->setToolTip(dismissTooltip());
               menu.setToolTipsVisible(true);
               if (menu.exec(optionWidget->mapToGlobal(pos)) == dismissAction)
-                applyAction({ PatchActionKind::Dismiss, optionHandle });
+                dismissOption(optionHandle, oldNote);
             });
         groupLayout->addWidget(optionWidget);
       }
@@ -826,8 +842,9 @@ void FomodPlusPatchFinder::populateBrowseTree(QTreeWidget* tree, const QString& 
   populateOptionTree(tree, { false, filter.toStdString() });
 }
 
-void FomodPlusPatchFinder::populateOptionTree(QTreeWidget* tree, const PatchQuery& query) const
+void FomodPlusPatchFinder::populateOptionTree(QTreeWidget* tree, const PatchQuery& query, const bool showNotes) const
 {
+  const int pluginColumn = showNotes ? 3 : 2;
   // Keep the place of the user when the tree is filled again after an action.
   const int scroll = tree->verticalScrollBar()->value();
   QSet<QString> expandedMods;
@@ -855,18 +872,20 @@ void FomodPlusPatchFinder::populateOptionTree(QTreeWidget* tree, const PatchQuer
       optionItem->setData(0, DismissedRole, row.dismissed);
       optionItem->setData(0, OpenRole, row.tier != SuggestionTier::None && !row.dismissed);
       optionItem->setData(0, KeyRole, optionKey(mod, row));
+      optionItem->setData(0, NoteRole, QString::fromStdString(row.dismissNote));
+      if (showNotes && row.dismissed) {
+        optionItem->setText(2, QString::fromStdString(row.dismissNote));
+        optionItem->setToolTip(2, QString::fromStdString(row.dismissNote));
+      }
 
       // Status column
       QString status;
-      if (row.tier == SuggestionTier::Suggested) {
-        status = tr("Suggested");
-        optionItem->setForeground(1, QBrush(Qt::darkCyan));
-      } else if (row.tier == SuggestionTier::Deselected) {
-        status = tr("Turned off, now applies");
-        optionItem->setForeground(1, QBrush(Qt::darkCyan));
-      } else if (row.tier == SuggestionTier::Possible) {
-        status = tr("Possible name match");
-        optionItem->setForeground(1, QBrush(Qt::darkYellow));
+      if (const auto section = sectionOf(row); section != SuggestionSection::None) {
+        status = sectionTitle(section);
+        if (row.tier == SuggestionTier::Deselected)
+          status += tr(" (turned off during install)");
+        optionItem->setForeground(
+            1, QBrush(section == SuggestionSection::NameMatched ? Qt::darkYellow : Qt::darkCyan));
       } else if (row.alreadyInstalled) {
         status = tr("Installed");
         optionItem->setForeground(1, QBrush(Qt::darkGreen));
@@ -898,7 +917,7 @@ void FomodPlusPatchFinder::populateOptionTree(QTreeWidget* tree, const PatchQuer
       QStringList pluginNames;
       for (const auto& plugin : option->plugins)
         pluginNames << QString::fromStdString(plugin.fileName);
-      optionItem->setText(2, pluginNames.join(", "));
+      optionItem->setText(pluginColumn, pluginNames.join(", "));
 
       // Tooltip with reason, step/group and plugins with masters
       QStringList tooltipParts;
@@ -916,7 +935,7 @@ void FomodPlusPatchFinder::populateOptionTree(QTreeWidget* tree, const PatchQuer
       if (!tooltipParts.isEmpty()) {
         const auto tooltip = tooltipParts.join("\n");
         optionItem->setToolTip(0, tooltip);
-        optionItem->setToolTip(2, tooltip);
+        optionItem->setToolTip(pluginColumn, tooltip);
       }
     }
   }
@@ -937,20 +956,55 @@ void FomodPlusPatchFinder::addOptionTreeMenu(QTreeWidget* tree, const std::funct
     const bool open      = item->data(0, OpenRole).toBool();
     if (!dismissed && !open)
       return;
-    const auto handle   = handleOf(item);
+    const auto handle    = handleOf(item);
+    const auto note      = item->data(0, NoteRole).toString().toStdString();
     const bool canModify = mPatchFinder->view().canModify;
     QMenu menu;
     menu.setToolTipsVisible(true);
-    auto* action = menu.addAction(dismissed ? tr("Restore") : tr("Dismiss"));
+    auto* action = menu.addAction(dismissed ? tr("Restore") : tr("Dismiss..."));
     action->setEnabled(canModify);
     if (!dismissed)
       action->setToolTip(dismissTooltip());
-    if (menu.exec(tree->viewport()->mapToGlobal(pos)) != action)
+    QAction* noteAction = nullptr;
+    if (dismissed) {
+      noteAction = menu.addAction(tr("Edit Note..."));
+      noteAction->setEnabled(canModify);
+    }
+    const auto* chosen = menu.exec(tree->viewport()->mapToGlobal(pos));
+    if (chosen == nullptr)
       return;
-    applyAction({ dismissed ? PatchActionKind::Restore : PatchActionKind::Dismiss, handle });
+    if (chosen == noteAction)
+      editNote(handle, note);
+    else if (dismissed)
+      applyAction({ PatchActionKind::Restore, handle });
+    else
+      dismissOption(handle, note);
     if (refill)
       refill();
   });
+}
+
+std::optional<std::string> FomodPlusPatchFinder::askNote(const QString& title, const std::string& current) const
+{
+  bool accepted   = false;
+  const auto text = QInputDialog::getText(QApplication::activeWindow() ? QApplication::activeWindow() : mDialog, title,
+      tr("Why do you dismiss this option? (optional)"), QLineEdit::Normal, QString::fromStdString(current), &accepted);
+  if (!accepted)
+    return std::nullopt;
+  return text.trimmed().toStdString();
+}
+
+void FomodPlusPatchFinder::dismissOption(const PatchHandle& handle, const std::string& previousNote) const
+{
+  // An earlier note of the same option (from a dismissal that has ended) is the default.
+  if (const auto note = askNote(tr("Dismiss Option"), previousNote))
+    applyAction({ PatchActionKind::Dismiss, handle, *note });
+}
+
+void FomodPlusPatchFinder::editNote(const PatchHandle& handle, const std::string& current) const
+{
+  if (const auto note = askNote(tr("Edit Note"), current))
+    applyAction({ PatchActionKind::SetNote, handle, *note });
 }
 
 void FomodPlusPatchFinder::showDismissedDialog() const
@@ -968,13 +1022,15 @@ void FomodPlusPatchFinder::showDismissedDialog() const
   note->setWordWrap(true);
   layout->addWidget(note);
   auto* tree = new QTreeWidget(&dialog);
-  tree->setHeaderLabels({ tr("Name"), tr("Status"), tr("Plugin File") });
+  tree->setHeaderLabels({ tr("Name"), tr("Status"), tr("Note"), tr("Plugin File") });
   tree->setAlternatingRowColors(true);
   tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
   tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-  tree->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+  tree->header()->setSectionResizeMode(2, QHeaderView::Interactive);
+  tree->header()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+  tree->setColumnWidth(2, 220);
   const auto refill = [this, tree, query] {
-    populateOptionTree(tree, query);
+    populateOptionTree(tree, query, true);
     tree->expandAll();
   };
   refill();
@@ -984,7 +1040,10 @@ void FomodPlusPatchFinder::showDismissedDialog() const
   auto* buttons        = new QHBoxLayout();
   auto* restoreButton  = new QPushButton(tr("Restore Selected"), &dialog);
   auto* restoreAll     = new QPushButton(tr("Restore All"), &dialog);
+  auto* noteButton     = new QPushButton(tr("Edit Note..."), &dialog);
   auto* closeButton    = new QPushButton(tr("Close"), &dialog);
+  noteButton->setToolTip(tr("Change the note of the selected option. You can also double-click the option."));
+  buttons->addWidget(noteButton);
   buttons->addWidget(restoreButton);
   buttons->addWidget(restoreAll);
   buttons->addStretch(1);
@@ -1015,6 +1074,15 @@ void FomodPlusPatchFinder::showDismissedDialog() const
     applyAction({ PatchActionKind::RestoreAll, {} });
     refill();
   });
+  const auto editCurrent = [this, tree, refill](const QTreeWidgetItem* item) {
+    if (item == nullptr || !item->data(0, DismissedRole).toBool())
+      return;
+    editNote(handleOf(item), item->data(0, NoteRole).toString().toStdString());
+    refill();
+  };
+  connect(noteButton, &QPushButton::clicked, &dialog, [tree, editCurrent] { editCurrent(tree->currentItem()); });
+  connect(tree, &QTreeWidget::itemDoubleClicked, &dialog,
+      [editCurrent](QTreeWidgetItem* item, int) { editCurrent(item); });
   connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::accept);
   dialog.exec();
 }

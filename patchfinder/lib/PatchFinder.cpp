@@ -20,6 +20,7 @@ string dismissKey(int modId, const FomodOption& option)
 struct Dismissal {
   string match;
   string label; // "FOMOD name: option name", for people who read the file.
+  string note; // Why the user dismissed the option.
 };
 using Dismissals = map<string, Dismissal>;
 
@@ -41,7 +42,8 @@ Dismissals loadDismissed(const string& basePath)
     if (item.is_string())
       dismissed[item.get<string>()] = {};
     else
-      dismissed[item.at("key").get<string>()] = { item.value("match", ""), item.value("label", "") };
+      dismissed[item.at("key").get<string>()]
+          = { item.value("match", ""), item.value("label", ""), item.value("note", "") };
   }
   return dismissed;
 }
@@ -52,10 +54,11 @@ void saveDismissed(const string& basePath, const Dismissals& dismissed)
   QSaveFile file(QString::fromStdString(path.string()));
   auto json = nlohmann::json::array();
   for (const auto& [key, dismissal] : dismissed) {
-    if (dismissal.match.empty())
+    if (dismissal.match.empty() && dismissal.note.empty())
       json.push_back(key);
     else
-      json.push_back({ { "key", key }, { "match", dismissal.match }, { "label", dismissal.label } });
+      json.push_back({ { "key", key }, { "match", dismissal.match }, { "label", dismissal.label },
+          { "note", dismissal.note } });
   }
   const auto data = json.dump(2);
   if (!file.open(QIODevice::WriteOnly)
@@ -224,7 +227,7 @@ PatchActionResult PatchFinder::apply(PatchAction action)
     return { false, false,
       QCoreApplication::translate("PatchFinder", "Another Patch Finder action is already running.").toStdString() };
   if (action.kind == PatchActionKind::Dismiss || action.kind == PatchActionKind::Reinstall
-      || action.kind == PatchActionKind::Restore) {
+      || action.kind == PatchActionKind::Restore || action.kind == PatchActionKind::SetNote) {
     if (mFreshness != PatchFreshness::Fresh)
       return { false, false,
         QCoreApplication::translate("PatchFinder", "Refresh patch suggestions before changing them.").toStdString() };
@@ -249,7 +252,7 @@ PatchActionResult PatchFinder::apply(PatchAction action)
           QCoreApplication::translate("PatchFinder", "This patch is not an undismissed suggestion.").toStdString() };
       auto dismissed                                = loadDismissed(mBasePath);
       dismissed[dismissKey(mod.modId, option.option)] = { option.matchFingerprint,
-        mod.displayName + ": " + option.option.name };
+        mod.displayName + ": " + option.option.name, action.note };
       saveDismissed(mBasePath, dismissed);
       result.completed = true;
     } else if (action.kind == PatchActionKind::Restore) {
@@ -260,6 +263,17 @@ PatchActionResult PatchFinder::apply(PatchAction action)
           QCoreApplication::translate("PatchFinder", "This patch is not dismissed.").toStdString() };
       auto dismissed = loadDismissed(mBasePath);
       dismissed.erase(dismissKey(mod.modId, option.option));
+      saveDismissed(mBasePath, dismissed);
+      result.completed = true;
+    } else if (action.kind == PatchActionKind::SetNote) {
+      const auto& mod    = mMods[action.handle.mod];
+      const auto& option = mod.options[action.handle.option];
+      auto dismissed     = loadDismissed(mBasePath);
+      const auto it      = dismissed.find(dismissKey(mod.modId, option.option));
+      if (!option.dismissed || it == dismissed.end())
+        return { false, false,
+          QCoreApplication::translate("PatchFinder", "This patch is not dismissed.").toStdString() };
+      it->second.note = action.note;
       saveDismissed(mBasePath, dismissed);
       result.completed = true;
     } else if (action.kind == PatchActionKind::RestoreAll) {
@@ -346,6 +360,8 @@ void PatchFinder::refresh()
         result.tier != SuggestionTier::None && hidesOption(dismissed, dismissKey(row.modId, option), match),
         result.tier, result.reason, std::move(result.matchedModName) };
       optionRow.matchFingerprint = std::move(match);
+      if (const auto it = dismissed.find(dismissKey(row.modId, option)); it != dismissed.end())
+        optionRow.dismissNote = it->second.note;
       optionRow.alreadyInstalled = result.alreadyInstalled;
       optionRow.mastersMissing   = !option.plugins.empty()
           && ranges::all_of(option.plugins, [&](const OptionPlugin& plugin) {
@@ -438,21 +454,38 @@ PatchView PatchFinder::view(const PatchQuery& query) const
 #pragma endregion
 
 #pragma region Sections
+SuggestionSection sectionOf(const PatchOptionRow& row)
+{
+  if (row.tier == SuggestionTier::None)
+    return SuggestionSection::None;
+  switch (row.reason) {
+  case SuggestionReason::Conditions:
+    return SuggestionSection::Recommended;
+  case SuggestionReason::Masters:
+    return SuggestionSection::MastersPresent;
+  case SuggestionReason::Name:
+    return SuggestionSection::NameMatched;
+  default:
+    return SuggestionSection::None;
+  }
+}
+
 vector<PatchSection> suggestionSections(const PatchView& view)
 {
-  constexpr SuggestionTier order[] = { SuggestionTier::Suggested, SuggestionTier::Deselected, SuggestionTier::Possible };
-  const auto rank                  = [&](const SuggestionTier tier) {
-    const auto it = ranges::find(order, tier);
+  constexpr SuggestionSection order[]
+      = { SuggestionSection::Recommended, SuggestionSection::MastersPresent, SuggestionSection::NameMatched };
+  const auto rank = [&](const PatchOptionRow& row) {
+    const auto it = ranges::find(order, sectionOf(row));
     return static_cast<std::size_t>(it - std::begin(order));
   };
   vector<PatchSection> sections;
-  for (const auto tier : order)
-    sections.push_back({ tier, {} });
+  for (const auto kind : order)
+    sections.push_back({ kind, {} });
   for (auto mod : view.mods) {
-    ranges::stable_sort(mod.options, {}, [&](const PatchOptionRow& row) { return rank(row.tier); });
-    if (mod.options.empty() || rank(mod.options.front().tier) >= std::size(order))
+    ranges::stable_sort(mod.options, {}, rank);
+    if (mod.options.empty() || rank(mod.options.front()) >= std::size(order))
       continue;
-    sections[rank(mod.options.front().tier)].mods.push_back(std::move(mod));
+    sections[rank(mod.options.front())].mods.push_back(std::move(mod));
   }
   std::erase_if(sections, [](const PatchSection& section) { return section.mods.empty(); });
   return sections;

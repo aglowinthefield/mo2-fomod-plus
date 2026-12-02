@@ -88,12 +88,15 @@ private:
   void redrawIfOpen() const;
   void onModInstalled(IModInterface* mod);
   void showFindForModDialog() const;
-  void populateOptionTree(QTreeWidget* tree, const PatchQuery& query) const;
+  void populateOptionTree(QTreeWidget* tree, const PatchQuery& query, bool showNotes = false) const;
+  [[nodiscard]] std::optional<std::string> askNote(const QString& title, const std::string& current) const;
+  void dismissOption(const PatchHandle& handle, const std::string& previousNote) const;
+  void editNote(const PatchHandle& handle, const std::string& current) const;
   void addOptionTreeMenu(QTreeWidget* tree, const std::function<void()>& refill) const;
   void showDismissedDialog() const;
   [[nodiscard]] static QStringList pluginsOfMod(const IModInterface* mod);
   [[nodiscard]] static QString reasonText(const PatchOptionRow& row);
-  [[nodiscard]] static QString tierTitle(SuggestionTier tier);
+  [[nodiscard]] static QString sectionTitle(SuggestionSection section);
   static void addSectionHeader(QWidget* container, QLayout* layout, const PatchSection& section);
   void setInstallerHighlight(const QString& value) const;
 
