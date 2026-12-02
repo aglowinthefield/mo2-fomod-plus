@@ -755,3 +755,13 @@ TEST_F(PatchFinderTest, OlderDismissalsWithoutAMatchStayHidden)
   EXPECT_EQ(finder.view().suggestedCount, 0);
   EXPECT_EQ(finder.view().dismissedCount, 1);
 }
+
+TEST_F(PatchFinderTest, VanillaIsNotAWordForNameMatching)
+{
+  std::vector<FomodOption> options { { "Vanilla", "", {}, "", "" } };
+  writeDatabase(nlohmann::json::array({ FomodDbEntry(42, "Collection", options).toJson() }));
+  mInstalled.modNames = { "Vanilla Hair Remake" };
+  auto finder         = makeFinder();
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  EXPECT_EQ(finder.view().possibleCount, 0);
+}

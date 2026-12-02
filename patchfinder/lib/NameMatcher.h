@@ -60,7 +60,7 @@ public:
     static const std::unordered_set<std::string> generic { "a", "add", "addon", "aio", "ae", "all", "an", "and",
       "anniversary", "by", "compat", "compatibility", "core", "default", "edition", "esl", "esm", "esp", "file",
       "files", "for", "in", "install", "le", "main", "mod", "mods", "no", "none", "of", "on", "option", "optional",
-      "options", "patch", "patches", "plugin", "plugins", "s", "se", "skyrim", "special", "sse", "the", "to", "ver",
+      "options", "patch", "patches", "plugin", "plugins", "s", "se", "skyrim", "special", "sse", "the", "to", "vanilla", "ver",
       "version", "vr", "with", "yes" };
     std::vector<std::string> words;
     std::string word;
