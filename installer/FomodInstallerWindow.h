@@ -8,6 +8,7 @@
 #include <qtextedit.h>
 
 #include "FomodPlusInstaller.h"
+#include "FOMODData/OptionFiles.h"
 #include "PatchFinderHighlight.h"
 #include "xml/ModuleConfiguration.h"
 
@@ -65,6 +66,10 @@ class FomodInstallerWindow final : public QDialog {
     // Marks the options that Patch Finder lists, with its reason as the tooltip.
     void highlightPatchFinderOptions(const PatchFinderHighlight& highlight);
 
+    // The files of each option (plugins with their masters, and condition files), for the description box.
+    void setOptionFiles(const std::shared_ptr<FomodDbEntry>& entry, DescribeFile describeFile);
+    [[nodiscard]] QString optionFilesText(const std::shared_ptr<PluginViewModel>& plugin) const;
+
     [[nodiscard]] std::shared_ptr<FileInstaller> getFileInstaller() const { return mViewModel->getFileInstaller(); }
 
   private slots:
@@ -116,6 +121,9 @@ class FomodInstallerWindow final : public QDialog {
     bool mIsManualInstall {};
     nlohmann::json mFomodJson;
     QString mNexusGameName;
+    // Key: step name, group name and option name, joined with "\n".
+    std::unordered_map<std::string, FomodOption> mOptionFiles;
+    DescribeFile mDescribeFile;
 
     // Buttons
     QPushButton* mNextInstallButton {};

@@ -740,7 +740,8 @@ void FomodInstallerWindow::updateDisplayForActivePlugin() const
         mViewModel->setActivePlugin(plugin);
     }
 
-    const QString description = formatPluginDescription(QString::fromStdString(plugin->getDescription()));
+    QString description = formatPluginDescription(QString::fromStdString(plugin->getDescription()));
+    description += optionFilesText(plugin);
     mDescriptionBox->setText(description);
 
     const auto image = mViewModel->getDisplayImage();
@@ -829,6 +830,46 @@ void FomodInstallerWindow::stylePreviouslyDeselectedOptions()
         button->setStyleSheet(stylesheet);
         button->setToolTip(tooltip);
     });
+}
+
+void FomodInstallerWindow::setOptionFiles(const std::shared_ptr<FomodDbEntry>& entry, DescribeFile describeFile)
+{
+    mOptionFiles.clear();
+    mDescribeFile = std::move(describeFile);
+    if (entry) {
+        for (const auto& option : entry->getOptions()) {
+            mOptionFiles.try_emplace(option.step + "\n" + option.group + "\n" + option.name, option);
+        }
+    }
+    updateDisplayForActivePlugin();
+}
+
+QString FomodInstallerWindow::optionFilesText(const std::shared_ptr<PluginViewModel>& plugin) const
+{
+    if (!mDescribeFile || mOptionFiles.empty()) {
+        return {};
+    }
+    const auto steps = mViewModel->getSteps();
+    const auto stepIndex  = plugin->getStepIndex();
+    const auto groupIndex = plugin->getGroupIndex();
+    if (stepIndex < 0 || stepIndex >= static_cast<int>(steps.size())) {
+        return {};
+    }
+    const auto& groups = steps[stepIndex]->getGroups();
+    if (groupIndex < 0 || groupIndex >= static_cast<int>(groups.size())) {
+        return {};
+    }
+    const auto it = mOptionFiles.find(
+        steps[stepIndex]->getName() + "\n" + groups[groupIndex]->getName() + "\n" + plugin->getName());
+    if (it == mOptionFiles.end()) {
+        return {};
+    }
+    try {
+        return QString::fromStdString(optionFilesHtml(it->second, mDescribeFile));
+    } catch (const std::exception& e) {
+        logMessage(ERR, std::string("Could not list the files of the option: ") + e.what());
+        return {};
+    }
 }
 
 void FomodInstallerWindow::highlightPatchFinderOptions(const PatchFinderHighlight& highlight)

@@ -5,7 +5,10 @@
 #include <QTreeWidget>
 #include <igamefeatures.h>
 #include <iinstallationmanager.h>
+#include <imodlist.h>
 #include <iplugingame.h>
+#include <ipluginlist.h>
+#include <QSet>
 #include <xml/FomodInfoFile.h>
 #include <xml/ModuleConfiguration.h>
 #include <xml/XmlParseException.h>
@@ -329,6 +332,7 @@ IPluginInstaller::EInstallResult FomodPlusInstaller::install(
     if (const auto highlight = takePatchFinderHighlight()) {
         window->highlightPatchFinderOptions(*highlight);
     }
+    window->setOptionFiles(dbEntry, fileDescriber());
 
     // ReSharper disable once CppTooWideScopeInitStatement
     const QDialog::DialogCode result = showInstallerWindow(window);
@@ -488,6 +492,57 @@ void FomodPlusInstaller::onInstallationEnd(const EInstallResult result, IModInte
         mOrganizer->refresh();
     }
     clearPriorInstallData();
+}
+
+DescribeFile FomodPlusInstaller::fileDescriber() const
+{
+    auto* plugins    = mOrganizer->pluginList();
+    auto* mods       = mOrganizer->modList();
+    const auto* game = mOrganizer->managedGame();
+    QSet<QString> creationClub;
+    QSet<QString> baseGame;
+    if (game != nullptr) {
+        for (const auto& plugin : game->CCPlugins()) {
+            creationClub.insert(plugin.toLower());
+        }
+        for (const auto& plugin : game->primaryPlugins()) {
+            baseGame.insert(plugin.toLower());
+        }
+    }
+    auto* organizer = mOrganizer;
+    return [organizer, plugins, mods, creationClub, baseGame](const std::string& path) -> FileFacts {
+        const auto fullPath = QString::fromStdString(path).replace('\\', '/');
+        const auto fileName = fullPath.section('/', -1);
+        FileFacts facts;
+        QString origin;
+        if (isPluginFile(fileName) && plugins != nullptr) {
+            const auto state = plugins->state(fileName);
+            facts.state      = (state & IPluginList::STATE_ACTIVE) != 0 ? FileState::Active
+                     : (state & IPluginList::STATE_INACTIVE) != 0       ? FileState::Inactive
+                                                                        : FileState::NotInstalled;
+            origin = plugins->origin(fileName);
+        } else {
+            const auto origins = organizer->getFileOrigins(fullPath);
+            facts.state        = origins.isEmpty() ? FileState::NotInstalled : FileState::Installed;
+            origin             = origins.value(0);
+        }
+
+        const auto lowerName = fileName.toLower();
+        if (creationClub.contains(lowerName) || isCreationClubName(fileName.toStdString())) {
+            facts.source = tr("Creation Club").toStdString();
+        } else if (baseGame.contains(lowerName)) {
+            facts.source = tr("Base game").toStdString();
+        } else if (!origin.isEmpty()) {
+            if (mods != nullptr && mods->getMod(origin) != nullptr) {
+                facts.source = origin.toStdString();
+            } else if (origin.compare("overwrite", Qt::CaseInsensitive) == 0) {
+                facts.source = tr("Overwrite folder").toStdString();
+            } else {
+                facts.source = tr("Game folder").toStdString();
+            }
+        }
+        return facts;
+    };
 }
 
 void FomodPlusInstaller::removeReplacedRecord(const IModInterface* newMod) const

@@ -14,6 +14,9 @@ Supports all features of the original FOMOD installer, and adds a few new ones.
 - Window sizes and splitter positions persist between mod installs.
 - FOMOD installer window won't block the main MO2 window. No more quitting the installer to check if you installed A, B, or C.
 - Optimized image viewer
+- The description of each option lists its files: the masters of its plugins, and the files that its FOMOD
+  conditions check. Each file shows its source (Creation Club, base game, game folder or the mod) and if it is
+  active, inactive or not installed. Use it to see which Creation Club content an option is for.
 - Patch Finder (beta, Tools menu): finds options in FOMODs you installed earlier that now fit your mod setup.
   - After each mod install, a message lists the earlier FOMOD options that the new mod makes useful.
   - Open suggestions show in the MO2 notification area.

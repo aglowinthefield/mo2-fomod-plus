@@ -23,6 +23,7 @@ add_executable(runTests
     fomoddata/test_conditionevaluator.cpp
     fomoddata/test_fomoddb.cpp
     fomoddata/test_fomoddbentry.cpp
+    fomoddata/test_optionfiles.cpp
     fomoddata/test_pluginreader.cpp
     moduleconf/test_moduleconf_bos.cpp
     moduleconf/test_moduleconf_citytrees.cpp

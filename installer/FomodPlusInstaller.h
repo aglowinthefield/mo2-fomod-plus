@@ -16,6 +16,7 @@
 
 #include <FOMODData/ArchiveStamp.h>
 #include <FOMODData/FomodDB.h>
+#include <FOMODData/OptionFiles.h>
 #include <QDialog>
 #include <integration/FomodDataContent.h>
 
@@ -108,6 +109,9 @@ class FomodPlusInstaller final : public IPluginInstallerSimple {
 
     // The options that Patch Finder asks to mark for this install, if it started it. Clears the request.
     [[nodiscard]] std::optional<PatchFinderHighlight> takePatchFinderHighlight() const;
+
+    // Tells the state and the source (Creation Club, base game or mod) of a file, for the option file list.
+    [[nodiscard]] DescribeFile fileDescriber() const;
 
     [[nodiscard]] ParsedFilesTuple parseFomodFiles(const shared_ptr<IFileTree>& tree);
 
