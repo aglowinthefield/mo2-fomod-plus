@@ -329,6 +329,8 @@ IPluginInstaller::EInstallResult FomodPlusInstaller::install(
 
         try {
             dbEntry->applySelections(*mFomodJson);
+            // Patch Finder can rewrite the file (Rescan) while this copy is in memory. Do not overwrite its result.
+            mFomodDb->reload();
             mFomodDb->addEntry(dbEntry);
             mFomodDb->saveToFile();
         } catch ([[maybe_unused]] Exception& e) {
