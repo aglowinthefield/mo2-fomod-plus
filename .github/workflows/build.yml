@@ -43,7 +43,8 @@ jobs:
             # v2.6.0-dev.5 has a different IOrganizer vtable, so plugins built with it call wrong functions.
             uibase_ref: "edc09d390348244c2e00d189058140bae5d92934"
             archive_ref: "master"
-            cmake_common_ref: "v2.6.0-dev.1"
+            # The cmake_common of the same MO2 source; it sets C++23, which uibase needs (std::generator).
+            cmake_common_ref: "06addb8f8e8bda47f0d165bb263b24b6e1387f1f"
             qt: "6.11.1"
             qt_arch: "win64_msvc2022_64"
             qt_dir: "msvc2022_64"
