@@ -16,6 +16,7 @@
 
 #include <FOMODData/ArchiveStamp.h>
 #include <FOMODData/FomodDB.h>
+#include <FOMODData/InstallTarget.h>
 #include <FOMODData/OptionFiles.h>
 #include <QDialog>
 #include <integration/FomodDataContent.h>
@@ -84,6 +85,7 @@ class FomodPlusInstaller final : public IPluginInstallerSimple {
     QString mFomodPath {};
     QString mUrl {};
     QString mArchivePath {}; // The archive of the running install. Set in onInstallationStart.
+    bool mReinstallation { false }; // MO2's "Reinstall": the target mod was chosen on purpose.
     // The mod that the install can replace, and the stamp of its archive. When the install replaces that mod from
     // another archive, onInstallationEnd removes the fomod.db record of the old archive (its FOMOD name can differ).
     QString mReplacedModName {};
@@ -94,6 +96,15 @@ class FomodPlusInstaller final : public IPluginInstallerSimple {
     std::unique_ptr<FomodDB> mFomodDb;
 
     void removeReplacedRecord(const IModInterface* newMod) const;
+
+    // The Nexus file of an archive (from the ".meta" file of the download) and its FOMOD name.
+    // pageName gets the name of the Nexus page.
+    [[nodiscard]] static FileIdentity archiveIdentity(
+        const QString& archivePath, const std::string& fomodName, QString* pageName = nullptr);
+    // The archive of an installed mod, as an absolute path. Empty when the mod has none.
+    [[nodiscard]] QString archivePathOf(const IModInterface* mod) const;
+    // True when the archive is another Nexus file of the page of `existing` (for example its patches file).
+    [[nodiscard]] bool isOtherFileOfPage(const IModInterface* existing, const FileIdentity& incoming);
 
     /**
      * @brief Retrieve the tree entry corresponding to the fomod directory.

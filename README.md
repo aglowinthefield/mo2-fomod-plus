@@ -12,6 +12,9 @@ Supports all features of the original FOMOD installer, and adds a few new ones.
 - A Scanner plugin to retroactively mark mods as FOMOD-installed where possible. [Pic](doc/scanner-menu.png)
 - A nice wizard hat in the content column to indicate the mod was installed via FOMOD. [Pic](doc/content.png)
 - Window sizes and splitter positions persist between mod installs.
+- When you install another Nexus file of a page that you already have (for example its patches file), the installer
+  offers a mod name of its own (the Nexus file name, for example "Midwood Isle - Patches") instead of the existing
+  mod, and does not load the existing mod's choices. Updates and reinstalls of the same file keep the existing mod.
 - FOMOD installer window won't block the main MO2 window. No more quitting the installer to check if you installed A, B, or C.
 - Optimized image viewer
 - The description of each option lists its files: the masters of its plugins, and the files that its FOMOD
