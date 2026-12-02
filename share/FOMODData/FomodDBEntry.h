@@ -163,17 +163,27 @@ inline StoredDependencies storedDependenciesFromJson(const nlohmann::json& j)
     return deps;
 }
 
+// One plugin file (.esp/.esm/.esl) that a FOMOD option installs, with its non-vanilla masters.
+struct OptionPlugin {
+    std::string fileName;
+    std::vector<std::string> masters;
+};
+
 struct FomodOption {
     std::string name;
+    // fileName and masters describe the first plugin of the option. They are kept for older databases and readers.
     std::string fileName;
     std::vector<std::string> masters;
     std::string step;
     std::string group;
     SelectionState selectionState = SelectionState::Unknown;
     std::vector<StoredTypePattern> typePatterns;
+    // All plugins of the option. Always contains the first plugin when fileName is not empty.
+    std::vector<OptionPlugin> plugins;
 
     FomodOption(std::string n, std::string fn, std::vector<std::string> m, std::string s, std::string g,
-        SelectionState state = SelectionState::Unknown, std::vector<StoredTypePattern> tp = {})
+        SelectionState state = SelectionState::Unknown, std::vector<StoredTypePattern> tp = {},
+        std::vector<OptionPlugin> allPlugins = {})
         : name(std::move(n))
         , fileName(std::move(fn))
         , masters(std::move(m))
@@ -181,7 +191,11 @@ struct FomodOption {
         , group(std::move(g))
         , selectionState(state)
         , typePatterns(std::move(tp))
+        , plugins(std::move(allPlugins))
     {
+        if (plugins.empty() && !fileName.empty()) {
+            plugins.push_back({ fileName, masters });
+        }
     }
 };
 
@@ -207,8 +221,16 @@ class FomodDbEntry {
                 }
             }
 
+            std::vector<OptionPlugin> plugins;
+            if (option.contains("plugins") && option["plugins"].is_array()) {
+                for (const auto& plugin : option["plugins"]) {
+                    plugins.push_back({ plugin.value("fileName", ""),
+                        plugin.value("masters", std::vector<std::string> {}) });
+                }
+            }
+
             FomodOption fomodOption(option["name"], option["fileName"], option["masters"], option["step"],
-                option["group"], state, std::move(typePatterns));
+                option["group"], state, std::move(typePatterns), std::move(plugins));
             options.push_back(std::move(fomodOption));
         }
     }
@@ -240,6 +262,15 @@ class FomodDbEntry {
             optionJson["step"]           = option.step;
             optionJson["group"]          = option.group;
             optionJson["selectionState"] = selectionStateToString(option.selectionState);
+
+            // Only needed when the option has more than the first plugin, which fileName/masters already hold.
+            if (option.plugins.size() > 1) {
+                nlohmann::json pluginsArr = nlohmann::json::array();
+                for (const auto& plugin : option.plugins) {
+                    pluginsArr.push_back({ { "fileName", plugin.fileName }, { "masters", plugin.masters } });
+                }
+                optionJson["plugins"] = pluginsArr;
+            }
 
             if (!option.typePatterns.empty()) {
                 nlohmann::json patternsArr = nlohmann::json::array();

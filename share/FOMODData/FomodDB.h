@@ -44,10 +44,9 @@ class FomodDB {
                     // Create a DB entry for every FOMOD option (not just those with plugins)
                     // This allows searching/browsing all options, with master-matching for patches
 
-                    std::string pluginFileName;
-                    std::vector<std::string> masters;
+                    std::vector<OptionPlugin> optionPlugins;
 
-                    // Look for plugin files (.esp/.esm/.esl) to extract masters for patch matching
+                    // Read every plugin file (.esp/.esm/.esl) of the option to get its masters for patch matching
                     for (const auto& file : plugin.files.files) {
                         if (file.isFolder || !isPluginFile(file.source)) {
                             continue;
@@ -60,32 +59,34 @@ class FomodDB {
                         auto it = std::ranges::find_if(pluginPaths, [&normalizedSource](const QString& path) {
                             QString normalizedPath = path;
                             normalizedPath.replace('\\', '/');
-                            return normalizedPath.endsWith(normalizedSource);
+                            return normalizedPath.endsWith(normalizedSource, Qt::CaseInsensitive);
                         });
                         if (it == pluginPaths.end()) {
                             continue;
                         }
 
-                        // Found a plugin file - read its masters (using cache if available)
-                        pluginFileName = file.source;
                         const auto justFileName
                             = QFileInfo(QString::fromStdString(file.source)).fileName().toStdString();
-
+                        std::vector<std::string> masters;
                         if (cache) {
                             auto cacheIt = cache->find(justFileName);
                             if (cacheIt != cache->end()) {
-                                // Cache hit - use cached masters
                                 masters = cacheIt->second;
                             } else {
-                                // Cache miss - read and cache
                                 masters                = PluginReader::readMasters(it->toStdString(), true);
                                 (*cache)[justFileName] = masters;
                             }
                         } else {
                             masters = PluginReader::readMasters(it->toStdString(), true);
                         }
-                        break; // Use first plugin file found
+                        optionPlugins.push_back({ file.source, std::move(masters) });
                     }
+
+                    // The first plugin stays in fileName/masters for older readers of the database.
+                    const std::string pluginFileName
+                        = optionPlugins.empty() ? std::string {} : optionPlugins.front().fileName;
+                    const std::vector<std::string> masters
+                        = optionPlugins.empty() ? std::vector<std::string> {} : optionPlugins.front().masters;
 
                     // Extract TypeDescriptor patterns for condition-based suggestion
                     auto typePatterns = extractTypePatterns(plugin);
@@ -94,7 +95,8 @@ class FomodDB {
                     options.emplace_back(plugin.name,
                         pluginFileName, // May be empty if no plugin files
                         masters, // May be empty if no plugin files
-                        installStep.name, group.name, SelectionState::Unknown, std::move(typePatterns));
+                        installStep.name, group.name, SelectionState::Unknown, std::move(typePatterns),
+                        std::move(optionPlugins));
                 }
             }
         }

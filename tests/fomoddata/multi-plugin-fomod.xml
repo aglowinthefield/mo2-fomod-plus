@@ -1,0 +1,21 @@
+<config>
+    <moduleName>Multi Plugin</moduleName>
+    <installSteps order="Explicit">
+        <installStep name="Patches">
+            <optionalFileGroups order="Explicit">
+                <group name="Compatibility" type="SelectAny">
+                    <plugins order="Explicit">
+                        <plugin name="Both">
+                            <description/>
+                            <files>
+                                <file source="Data\Standalone.esp" destination="Standalone.esp"/>
+                                <file source="Data\Patch.esp" destination="Patch.esp"/>
+                            </files>
+                            <typeDescriptor><type name="Optional"/></typeDescriptor>
+                        </plugin>
+                    </plugins>
+                </group>
+            </optionalFileGroups>
+        </installStep>
+    </installSteps>
+</config>

@@ -141,3 +141,51 @@ TEST_F(FomodDBTest, ToJsonSerializesAllEntries)
     EXPECT_EQ("Option A", result[1]["options"][0]["name"]);
     EXPECT_EQ("Option B", result[1]["options"][1]["name"]);
 }
+namespace {
+// Minimal TES4 header with MAST subrecords, enough for PluginReader::readMasters.
+void writePlugin(const std::filesystem::path& path, const std::vector<std::string>& masters)
+{
+    std::string body;
+    for (const auto& master : masters) {
+        const auto size = static_cast<uint16_t>(master.size() + 1);
+        body += "MAST";
+        body.append(reinterpret_cast<const char*>(&size), 2);
+        body += master;
+        body += '\0';
+        constexpr uint16_t dataSize = 8;
+        body += "DATA";
+        body.append(reinterpret_cast<const char*>(&dataSize), 2);
+        body.append(8, '\0');
+    }
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream file(path, std::ios::binary);
+    const auto recordSize = static_cast<uint32_t>(body.size());
+    file.write("TES4", 4);
+    file.write(reinterpret_cast<const char*>(&recordSize), 4);
+    file.write(std::string(16, '\0').data(), 16);
+    file.write(body.data(), static_cast<std::streamsize>(body.size()));
+}
+} // namespace
+
+TEST_F(FomodDBTest, EntryRecordsEveryPluginOfAnOption)
+{
+    const auto root = std::filesystem::path(tempDir) / "extracted";
+    writePlugin(root / "Data" / "Standalone.esp", { "Skyrim.esm" });
+    writePlugin(root / "Data" / "Patch.esp", { "Skyrim.esm", "Other Mod.esp" });
+
+    ModuleConfiguration config;
+    ASSERT_TRUE(config.deserialize(
+        QString::fromStdString((std::filesystem::path(TEST_DATA_DIR) / "multi-plugin-fomod.xml").string())));
+    const std::vector<QString> paths { QString::fromStdString((root / "Data" / "Standalone.esp").string()),
+        QString::fromStdString((root / "Data" / "Patch.esp").string()) };
+
+    const auto entry = FomodDB::getEntryFromFomod(&config, paths, 7);
+
+    ASSERT_EQ(entry->getOptions().size(), 1);
+    const auto& option = entry->getOptions()[0];
+    EXPECT_EQ(option.fileName, "Data\\Standalone.esp");
+    EXPECT_TRUE(option.masters.empty()); // Vanilla masters are trimmed.
+    ASSERT_EQ(option.plugins.size(), 2);
+    EXPECT_EQ(option.plugins[1].fileName, "Data\\Patch.esp");
+    EXPECT_EQ(option.plugins[1].masters, std::vector<std::string> { "Other Mod.esp" });
+}
