@@ -6,6 +6,7 @@
 #include "ConditionTester.h"
 #include "FlagMap.h"
 #include "Logger.h"
+#include "FOMODData/OptionFiles.h"
 #include "xml/ModuleConfiguration.h"
 
 /* This is what legacy fomodInstaller does:
@@ -71,6 +72,9 @@ class FileInstaller {
 
     void addFiles(std::vector<File>& main, std::vector<File> toAdd) const;
 
+    // The paths in the data folder that install() would add with the current selections, for the description box.
+    [[nodiscard]] PlannedFiles plannedFiles() const;
+
   private:
     IOrganizer* mOrganizer;
     Logger& log = Logger::getInstance();
@@ -81,7 +85,7 @@ class FileInstaller {
     ConditionTester mConditionTester;
     std::vector<std::shared_ptr<StepViewModel>> mSteps; // TODO: Maybe this is nasty. Idk.
 
-    std::vector<File> collectFilesToInstall() const;
+    std::vector<File> collectFilesToInstall(bool verbose = true) const;
 
     void logMessage(LogLevel level, const std::string& message) const
     {

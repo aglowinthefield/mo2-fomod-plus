@@ -187,38 +187,51 @@ void FileInstaller::addFiles(std::vector<File>& main, std::vector<File> toAdd) c
 
 // TODO: Unclear if we're copying. oh well.
 // TODO: Rebuild flagmap and step indeces before installing
-std::vector<File> FileInstaller::collectFilesToInstall() const
+std::vector<File> FileInstaller::collectFilesToInstall(const bool verbose) const
 {
-    logMessage(DEBUG, "collectFilesToInstall started.");
+    // The installer window asks for the files at each change of a selection: it does not need the log lines.
+    const auto note = [&](const LogLevel level, const std::string& message) {
+        if (verbose) {
+            logMessage(level, message);
+        }
+    };
+    const auto add = [&](std::vector<File>& main, const std::vector<File>& toAdd) {
+        if (verbose) {
+            addFiles(main, toAdd);
+        } else {
+            main.insert(main.end(), toAdd.begin(), toAdd.end());
+        }
+    };
+    note(DEBUG, "collectFilesToInstall started.");
     std::vector<File> allFiles;
 
     // Required files from FOMOD
     const FileList requiredInstallFiles = mFomodFile->requiredInstallFiles;
-    logMessage(
+    note(
         DEBUG, "Adding " + std::to_string(requiredInstallFiles.files.size()) + " required install files from fomod.");
-    addFiles(allFiles, requiredInstallFiles.files);
+    add(allFiles, requiredInstallFiles.files);
 
     // Selected files from visible steps
     for (const auto& stepViewModel : mSteps) {
         if (!mConditionTester.testCompositeDependency(mFlagMap, stepViewModel->getVisibilityConditions())) {
-            logMessage(DEBUG, "Skipping invisible step '" + stepViewModel->getName() + "'");
+            note(DEBUG, "Skipping invisible step '" + stepViewModel->getName() + "'");
             continue;
         }
-        logMessage(DEBUG,
+        note(DEBUG,
             "Processing visible step '" + stepViewModel->getName() + "' with "
                 + std::to_string(stepViewModel->getGroups().size()) + " groups.");
         for (const auto& groupViewModel : stepViewModel->getGroups()) {
-            logMessage(DEBUG,
+            note(DEBUG,
                 " Processing group '" + groupViewModel->getName() + "' with "
                     + std::to_string(groupViewModel->getPlugins().size()) + " plugins.");
             for (const auto& pluginViewModel : groupViewModel->getPlugins()) {
                 if (pluginViewModel->isSelected()) {
-                    logMessage(DEBUG,
+                    note(DEBUG,
                         "  Adding selected plugin '" + pluginViewModel->getName() + "' with "
                             + std::to_string(pluginViewModel->getPlugin()->files.files.size()) + " files.");
-                    addFiles(allFiles, pluginViewModel->getPlugin()->files.files);
+                    add(allFiles, pluginViewModel->getPlugin()->files.files);
                 } else {
-                    logMessage(DEBUG, "  Skipping plugin '" + pluginViewModel->getName() + "' (not selected).");
+                    note(DEBUG, "  Skipping plugin '" + pluginViewModel->getName() + "' (not selected).");
                 }
             }
         }
@@ -231,23 +244,64 @@ std::vector<File> FileInstaller::collectFilesToInstall() const
         if (mConditionTester.testCompositeDependency(mFlagMap, pattern.dependencies)) {
             // also check if the plugins setting these flags are visible. at least one
 
-            addFiles(allFiles, pattern.files.files);
-            logMessage(DEBUG,
+            add(allFiles, pattern.files.files);
+            note(DEBUG,
                 "Conditional install pattern matched; added " + std::to_string(pattern.files.files.size()) + " files.");
         } else {
-            logMessage(DEBUG, "Conditional install pattern did not match.");
+            note(DEBUG, "Conditional install pattern did not match.");
         }
     }
 
     // Files will all have a default priority of 0 if not specified, so the order should also be informed by the
     // order they appear within XML. That's why we put conditionalFileInstalls after.
-    logMessage(DEBUG, "Sorting " + std::to_string(allFiles.size()) + " files by priority.");
+    note(DEBUG, "Sorting " + std::to_string(allFiles.size()) + " files by priority.");
     std::ranges::sort(allFiles, [](const auto& a, const auto& b) { return a.priority < b.priority; });
 
     for (const auto& toInstall : allFiles) {
-        logMessage(DEBUG, "File to install: " + toInstall.source);
+        note(DEBUG, "File to install: " + toInstall.source);
     }
-    logMessage(DEBUG, "collectFilesToInstall completed with " + std::to_string(allFiles.size()) + " files.");
+    note(DEBUG, "collectFilesToInstall completed with " + std::to_string(allFiles.size()) + " files.");
 
     return allFiles;
+}
+
+PlannedFiles FileInstaller::plannedFiles() const
+{
+    PlannedFiles planned;
+    const auto add = [&planned](QString path) {
+        path.replace('\\', '/');
+        while (path.startsWith('/')) {
+            path.remove(0, 1);
+        }
+        if (!path.isEmpty()) {
+            planned.insert(path.toLower().toStdString());
+        }
+    };
+    // The same targets as install().
+    for (const auto& file : collectFilesToInstall(false)) {
+        const auto sourcePath = mFomodPath + "/" + QString::fromStdString(file.source);
+        const auto sourceNode = mFileTree->find(sourcePath);
+        if (sourceNode == nullptr) {
+            continue;
+        }
+        auto targetPath = file.destination.has_value() ? QString::fromStdString(file.destination.value()) : sourcePath;
+        targetPath.replace('\\', '/');
+        if (!sourceNode->isDir()) {
+            // An empty path or a path that ends with "/" is a folder: the file keeps its name.
+            add(targetPath.isEmpty() || targetPath.endsWith('/') ? targetPath + sourceNode->name() : targetPath);
+            continue;
+        }
+        if (!targetPath.isEmpty() && !targetPath.endsWith('/')) {
+            targetPath += '/';
+        }
+        sourceNode->astree()->walk(
+            [&](const QString& folder, const std::shared_ptr<const FileTreeEntry>& entry) {
+                if (!entry->isDir()) {
+                    add(targetPath + folder + entry->name());
+                }
+                return IFileTree::WalkReturn::CONTINUE;
+            },
+            "/");
+    }
+    return planned;
 }

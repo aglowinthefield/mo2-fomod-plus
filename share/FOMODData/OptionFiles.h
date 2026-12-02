@@ -14,8 +14,9 @@
 // The files that a FOMOD option depends on, so that the installer can name them. Many FOMODs name Creation Club
 // content by its title only; the file name and its source show what the option really matches.
 
-// Installed is for a file that is not a plugin: it has no active state.
-enum class FileState { Unknown, Active, Inactive, Installed, NotInstalled };
+// Installed is for a file that is not a plugin: it has no active state. InThisInstall: not installed now, but the
+// options that are selected in the open FOMOD install it.
+enum class FileState { Unknown, Active, Inactive, Installed, NotInstalled, InThisInstall };
 
 // What the setup has of one file. source: "Creation Club", "Base game", a mod name, or empty when unknown.
 struct FileFacts {
@@ -24,6 +25,8 @@ struct FileFacts {
 };
 // Gets the file as the FOMOD names it: a plugin name, or a path in the data folder.
 using DescribeFile = std::function<FileFacts(const std::string& path)>;
+// The paths in the data folder that the open FOMOD installs with its current selections: lower case, with "/".
+using PlannedFiles = std::unordered_set<std::string>;
 
 // A file that a FOMOD condition of the option checks, with the state that the condition wants.
 struct ConditionFile {
@@ -58,6 +61,9 @@ struct ConditionFile {
 }
 
 namespace OptionFilesDetail {
+constexpr const char* INSTALLING_COLOR = "#d4a017"; // Yellow: this install adds the file.
+constexpr const char* MISSING_COLOR    = "#e04848"; // Red: the file is not installed.
+
 inline std::string baseName(const std::string& path)
 {
   return path.substr(path.find_last_of("/\\") + 1);
@@ -86,6 +92,8 @@ inline std::string stateText(const FileState state)
     return tr("installed");
   case FileState::NotInstalled:
     return tr("not installed");
+  case FileState::InThisInstall:
+    return tr("installing with this FOMOD");
   default:
     return {};
   }
@@ -142,7 +150,24 @@ inline void collect(const StoredDependencies& dependencies, std::vector<Conditio
     collect(nested, files, seen);
 }
 
-// "file - source - state"; the parts that are not known are left out.
+inline std::string plannedKey(const std::string& path)
+{
+  auto key = lower(path);
+  std::ranges::replace(key, '\\', '/');
+  return key;
+}
+
+// A file that is not installed is InThisInstall when the open FOMOD adds it.
+inline FileFacts withPlanned(FileFacts facts, const std::string& path, const PlannedFiles& planned)
+{
+  if ((facts.state == FileState::NotInstalled || facts.state == FileState::Unknown)
+      && planned.contains(plannedKey(path)))
+    facts.state = FileState::InThisInstall;
+  return facts;
+}
+
+// "file - source - state"; the parts that are not known are left out. Yellow when this install adds the file, red
+// when it is not installed.
 inline std::string describe(const std::string& file, const FileFacts& facts)
 {
   auto text = "<b>" + escape(file) + "</b>";
@@ -150,6 +175,10 @@ inline std::string describe(const std::string& file, const FileFacts& facts)
     text += " - " + escape(facts.source);
   if (const auto state = stateText(facts.state); !state.empty())
     text += " - " + escape(state);
+  if (facts.state == FileState::InThisInstall)
+    return std::string("<span style=\"color:") + INSTALLING_COLOR + "\">" + text + "</span>";
+  if (facts.state == FileState::NotInstalled)
+    return std::string("<span style=\"color:") + MISSING_COLOR + "\">" + text + "</span>";
   return text;
 }
 } // namespace OptionFilesDetail
@@ -166,7 +195,9 @@ inline std::string describe(const std::string& file, const FileFacts& facts)
 
 // HTML for the installer's description box: the plugins of the option with their masters (base game masters are
 // not recorded), and the files that its conditions check. Empty when the option has no plugin and no condition file.
-[[nodiscard]] inline std::string optionFilesHtml(const FomodOption& option, const DescribeFile& describeFile)
+// planned: the files that the open FOMOD installs with its current selections.
+[[nodiscard]] inline std::string optionFilesHtml(
+    const FomodOption& option, const DescribeFile& describeFile, const PlannedFiles& planned = {})
 {
   using namespace OptionFilesDetail;
   std::string html;
@@ -183,7 +214,7 @@ inline std::string describe(const std::string& file, const FileFacts& facts)
     html += "<p>" + QCoreApplication::translate("OptionFiles", "Plugin <b>%1</b> needs:").arg(name).toStdString()
         + "</p><ul>";
     for (const auto& master : plugin.masters)
-      html += "<li>" + describe(master, describeFile(master)) + "</li>";
+      html += "<li>" + describe(master, withPlanned(describeFile(master), master, planned)) + "</li>";
     html += "</ul>";
   }
 
@@ -191,11 +222,12 @@ inline std::string describe(const std::string& file, const FileFacts& facts)
   if (!files.empty()) {
     html += "<p>" + tr("The FOMOD conditions of this option check:") + "</p><ul>";
     for (const auto& file : files) {
-      const auto facts  = describeFile(file.path);
+      const auto facts  = withPlanned(describeFile(file.path), file.path, planned);
       const auto wanted = wantedState(file.state);
       // A file that is not a plugin is "active" when it is installed.
       const bool same = wanted == facts.state
-          || (wanted == FileState::Active && facts.state == FileState::Installed);
+          || (wanted == FileState::Active
+              && (facts.state == FileState::Installed || facts.state == FileState::InThisInstall));
       html += "<li>" + describe(file.file, facts);
       if (wanted != FileState::Unknown && !same)
         html += " ("

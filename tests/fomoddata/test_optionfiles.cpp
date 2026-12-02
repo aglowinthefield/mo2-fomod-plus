@@ -70,3 +70,29 @@ TEST(OptionFiles, HtmlEscapesFileNames)
   const auto html = optionFilesHtml(FomodOption("X", "a<b>.esp", {}, "", ""), fakeFacts);
   EXPECT_TRUE(contains(html, "a&lt;b&gt;.esp"));
 }
+
+TEST(OptionFiles, AFileThatThisInstallAddsIsYellowAndMeetsAnActiveCondition)
+{
+  const FomodOption option("Patch", "patch.esp", { "Base Plugin.esp" }, "", "", SelectionState::Available,
+      { { "Recommended", { "And", { { "Base Plugin.esp", "Active" }, { "textures\\x.dds", "Active" } }, {}, {} } } });
+
+  const auto html = optionFilesHtml(option, fakeFacts, { "base plugin.esp", "textures/x.dds" });
+  EXPECT_TRUE(contains(html, "<span style=\"color:" + std::string(OptionFilesDetail::INSTALLING_COLOR)
+      + "\"><b>Base Plugin.esp</b> - installing with this FOMOD</span>"));
+  EXPECT_TRUE(contains(html, "<b>x.dds</b> - installing with this FOMOD"));
+  EXPECT_FALSE(contains(html, "the condition checks for"));
+}
+
+TEST(OptionFiles, AFileThatIsNotInstalledIsRed)
+{
+  const auto html = optionFilesHtml(FomodOption("Patch", "patch.esp", { "Gone.esm" }, "", ""), fakeFacts);
+  EXPECT_TRUE(contains(html, "<span style=\"color:" + std::string(OptionFilesDetail::MISSING_COLOR)
+      + "\"><b>Gone.esm</b> - not installed</span>"));
+}
+
+TEST(OptionFiles, AnActiveFileStaysActiveWhenThisInstallAddsItAgain)
+{
+  const auto html = optionFilesHtml(
+      FomodOption("Fishing", "patch.esp", { "ccbgssse001-fish.esm" }, "", ""), fakeFacts, { "ccbgssse001-fish.esm" });
+  EXPECT_TRUE(contains(html, "ccbgssse001-fish.esm</b> - Creation Club - active"));
+}

@@ -865,7 +865,11 @@ QString FomodInstallerWindow::optionFilesText(const std::shared_ptr<PluginViewMo
         return {};
     }
     try {
-        return QString::fromStdString(optionFilesHtml(it->second, mDescribeFile));
+        // The files that the current selections install, so that a file from an earlier option of this FOMOD does
+        // not show as "not installed".
+        const auto installer = mViewModel->getFileInstaller();
+        const auto planned   = installer ? installer->plannedFiles() : PlannedFiles {};
+        return QString::fromStdString(optionFilesHtml(it->second, mDescribeFile, planned));
     } catch (const std::exception& e) {
         logMessage(ERR, std::string("Could not list the files of the option: ") + e.what());
         return {};
