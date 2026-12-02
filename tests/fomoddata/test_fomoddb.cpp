@@ -101,6 +101,35 @@ TEST_F(FomodDBTest, AddEntryWithoutUpsertDoesNotReplace)
     EXPECT_EQ(2, db.getEntries().size()); // Should have 2 entries
 }
 
+TEST_F(FomodDBTest, EntriesWithoutNexusIdAreKeptApartByName)
+{
+    FomodDB db(tempDir, "test.db");
+    db.addEntry(std::make_shared<FomodDbEntry>(0, "First", std::vector<FomodOption> {}), true);
+    db.addEntry(std::make_shared<FomodDbEntry>(0, "Second", std::vector<FomodOption> {}), true);
+    ASSERT_EQ(2, db.getEntries().size());
+
+    std::vector<FomodOption> chosen = { FomodOption("Option", "a.esp", {}, "Step", "Group") };
+    db.addEntry(std::make_shared<FomodDbEntry>(0, "First", chosen), true);
+    ASSERT_EQ(2, db.getEntries().size());
+    EXPECT_EQ(1, db.getEntries()[0]->getOptions().size());
+}
+
+TEST_F(FomodDBTest, UpsertReplacesEveryCopyOfTheSameFomod)
+{
+    FomodDB db(tempDir, "test.db");
+    // The same FOMOD, recorded once without and once with its Nexus ID.
+    db.addEntry(std::make_shared<FomodDbEntry>(0, "Outfits", std::vector<FomodOption> {}), false);
+    db.addEntry(std::make_shared<FomodDbEntry>(77, "Outfits", std::vector<FomodOption> {}), false);
+    db.addEntry(std::make_shared<FomodDbEntry>(5, "Other", std::vector<FomodOption> {}), false);
+
+    std::vector<FomodOption> chosen = { FomodOption("Option", "a.esp", {}, "Step", "Group") };
+    db.addEntry(std::make_shared<FomodDbEntry>(77, "Outfits", chosen), true);
+    ASSERT_EQ(2, db.getEntries().size());
+    EXPECT_EQ("Outfits", db.getEntries()[0]->getDisplayName());
+    EXPECT_EQ(1, db.getEntries()[0]->getOptions().size());
+    EXPECT_EQ("Other", db.getEntries()[1]->getDisplayName());
+}
+
 TEST_F(FomodDBTest, ToJsonSerializesAllEntries)
 {
     // Arrange

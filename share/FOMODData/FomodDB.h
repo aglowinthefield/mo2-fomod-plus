@@ -103,20 +103,37 @@ class FomodDB {
         return std::make_shared<FomodDbEntry>(modId, fomod->moduleName, options);
     }
 
+    // With upsert, the entry replaces every recorded copy of the same FOMOD (see isSameFomod), at the place of the
+    // first copy.
     void addEntry(const std::shared_ptr<FomodDbEntry>& entry, const bool upsert = true)
     {
-        // TODO: Test this upsert.
-        if (upsert) {
-            const auto it = std::ranges::find_if(entries,
-                [&entry](const std::shared_ptr<FomodDbEntry>& e) { return e->getModId() == entry->getModId(); });
-            if (it != entries.end()) {
-                *it = entry;
-            } else {
-                entries.emplace_back(entry);
-            }
-        } else {
+        if (!upsert) {
             entries.emplace_back(entry);
+            return;
         }
+        const auto first = std::ranges::find_if(
+            entries, [&entry](const std::shared_ptr<FomodDbEntry>& e) { return isSameFomod(*e, *entry); });
+        if (first == entries.end()) {
+            entries.emplace_back(entry);
+            return;
+        }
+        *first = entry;
+        const auto keep = first - entries.begin();
+        for (auto i = entries.size(); i-- > static_cast<std::size_t>(keep) + 1;) {
+            if (isSameFomod(*entries[i], *entry)) {
+                entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(i));
+            }
+        }
+    }
+
+    // Two entries with a Nexus ID are the same FOMOD when the IDs are equal (the FOMOD name can change between
+    // versions). Without a Nexus ID on both sides, only the FOMOD name can tell.
+    [[nodiscard]] static bool isSameFomod(const FomodDbEntry& a, const FomodDbEntry& b)
+    {
+        if (a.getModId() > 0 && b.getModId() > 0) {
+            return a.getModId() == b.getModId();
+        }
+        return a.getDisplayName() == b.getDisplayName();
     }
 
     [[nodiscard]] const FOMODDBEntries& getEntries() { return entries; }
