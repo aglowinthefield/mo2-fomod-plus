@@ -42,9 +42,10 @@ enum class SuggestionTier {
   Suggested, // Not chosen, and its masters or FOMOD conditions now match the mod setup.
   Deselected, // The same match, but the user turned the option off during install.
   Possible, // No plugin and no condition; only its name matches an installed mod.
+  MissingMasters, // A plugin of the option is installed, but a master of that plugin is not.
 };
 
-enum class SuggestionReason { None, Masters, Conditions, Name };
+enum class SuggestionReason { None, Masters, Conditions, Name, MissingMasters };
 
 struct PatchOptionRow {
   PatchHandle handle;
@@ -60,6 +61,8 @@ struct PatchOptionRow {
   bool alreadyInstalled = false;
   // Each plugin of the option has a master that is not installed, so the option cannot apply now.
   bool mastersMissing = false;
+  // For tier MissingMasters: the masters of the installed plugins of the option that are not installed.
+  std::vector<std::string> missingMasters;
   // What the option matches now: the plugins, conditions or mod name, with the mods that supply them.
   // A dismissal is kept only while this stays the same. Empty for tier None.
   std::string matchFingerprint;
@@ -123,6 +126,7 @@ struct PatchView {
   std::size_t suggestedModCount = 0;
   std::size_t deselectedCount   = 0;
   std::size_t possibleCount     = 0;
+  std::size_t missingMastersCount = 0;
   std::size_t newCount          = 0;
   std::size_t dismissedCount    = 0; // Options that a dismissal hides now.
   bool canModify                = false;
@@ -151,6 +155,7 @@ enum class SuggestionSection {
   Recommended, // The FOMOD conditions of the option now give "Recommended" or "Required".
   MastersPresent, // All masters of a plugin of the option are installed.
   NameMatched, // Only the option name matches an installed mod.
+  MissingMasters, // The option is installed, but a master of its plugin is not.
 };
 
 [[nodiscard]] SuggestionSection sectionOf(const PatchOptionRow& row);
@@ -162,7 +167,7 @@ struct PatchSection {
 };
 
 // Puts each mod of `view` in one section only, its highest section (Recommended, then MastersPresent, then
-// NameMatched). The options of a mod keep all their sections, highest first. Empty sections are left out.
+// NameMatched, then MissingMasters). The options of a mod keep all their sections, highest first. Empty sections are left out.
 [[nodiscard]] std::vector<PatchSection> suggestionSections(const PatchView& view);
 
 // Only MO2 operations cross this seam; database/dismissal files remain real in tests.

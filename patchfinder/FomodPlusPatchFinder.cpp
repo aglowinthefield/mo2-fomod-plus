@@ -135,6 +135,9 @@ bool FomodPlusPatchFinder::init(IOrganizer* organizer)
       }
       installed.origins["mod:" + modName.toLower().toStdString()] = originText(mod);
     }
+    // Plugins outside the mods, in the game's Data folder (base game and Creation Club content).
+    for (const auto& name : plugins->pluginNames())
+      installed.plugins.insert(name.toStdString());
     // The mod that wins each plugin. A dismissal ends when this mod, or its version or archive, changes.
     for (const auto& plugin : installed.plugins) {
       const auto name   = QString::fromStdString(plugin);
@@ -248,6 +251,12 @@ QString FomodPlusPatchFinder::reasonText(const PatchOptionRow& row)
     return text + tr("The FOMOD recommends it for your current load order.");
   case SuggestionReason::Name:
     return text + tr("Its name matches the installed mod \"%1\".").arg(QString::fromStdString(row.matchedModName));
+  case SuggestionReason::MissingMasters: {
+    QStringList masters;
+    for (const auto& master : row.missingMasters)
+      masters << QString::fromStdString(master);
+    return tr("It is installed, but its plugin needs masters that are not installed: %1").arg(masters.join(", "));
+  }
   default:
     break;
   }
@@ -622,7 +631,7 @@ void FomodPlusPatchFinder::setupPatchList() const
 
   // Stats label at the bottom
   const auto view = mPatchFinder->view();
-  qulonglong recommended = 0, masters = 0, named = 0;
+  qulonglong recommended = 0, masters = 0, named = 0, missing = 0;
   for (const auto& mod : mPatchFinder->view(PatchQuery::allOpenTiers()).mods)
     for (const auto& row : mod.options)
       switch (sectionOf(row)) {
@@ -635,14 +644,19 @@ void FomodPlusPatchFinder::setupPatchList() const
       case SuggestionSection::NameMatched:
         ++named;
         break;
+      case SuggestionSection::MissingMasters:
+        ++missing;
+        break;
       default:
         break;
       }
-  auto* statsLabel = new QLabel(tr("%1 suggested, %2 with all masters present, %3 name matched, %4 dismissed")
-                                    .arg(recommended)
-                                    .arg(masters)
-                                    .arg(named)
-                                    .arg(static_cast<qulonglong>(view.dismissedCount)),
+  auto* statsLabel = new QLabel(
+      tr("%1 suggested, %2 with all masters present, %3 name matched, %4 with missing masters, %5 dismissed")
+          .arg(recommended)
+          .arg(masters)
+          .arg(named)
+          .arg(missing)
+          .arg(static_cast<qulonglong>(view.dismissedCount)),
       mDialog);
   statsLabel->setVisible(view.freshness != PatchFreshness::Unavailable);
   statsLabel->setAlignment(Qt::AlignRight);
@@ -660,6 +674,8 @@ QString FomodPlusPatchFinder::sectionTitle(const SuggestionSection section)
     return tr("All Masters Present");
   case SuggestionSection::NameMatched:
     return tr("Name Matched");
+  case SuggestionSection::MissingMasters:
+    return tr("Missing Masters");
   default:
     return {};
   }
@@ -678,6 +694,10 @@ void FomodPlusPatchFinder::addSectionHeader(QWidget* container, QLayout* layout,
   case SuggestionSection::NameMatched:
     hint = tr("Options with no plugin and no condition to check. Only their name matches an installed mod. "
               "Verify these yourself.");
+    break;
+  case SuggestionSection::MissingMasters:
+    hint = tr("Options you installed. A plugin of each needs a master that is not installed now. Install the "
+              "missing master, or reinstall the FOMOD without the option.");
     break;
   default:
     break;
@@ -906,8 +926,10 @@ void FomodPlusPatchFinder::populateOptionTree(QTreeWidget* tree, const PatchQuer
         status = sectionTitle(section);
         if (row.tier == SuggestionTier::Deselected)
           status += tr(" (turned off during install)");
-        optionItem->setForeground(
-            statusColumn, QBrush(section == SuggestionSection::NameMatched ? Qt::darkYellow : Qt::darkCyan));
+        optionItem->setForeground(statusColumn,
+            QBrush(section == SuggestionSection::MissingMasters ? Qt::darkRed
+                    : section == SuggestionSection::NameMatched  ? Qt::darkYellow
+                                                                 : Qt::darkCyan));
       } else if (row.alreadyInstalled) {
         status = tr("Installed");
         optionItem->setForeground(statusColumn, QBrush(Qt::darkGreen));

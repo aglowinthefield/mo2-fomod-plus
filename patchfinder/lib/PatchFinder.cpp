@@ -118,6 +118,7 @@ struct Classification {
   SuggestionTier tier     = SuggestionTier::None;
   SuggestionReason reason = SuggestionReason::None;
   string matchedModName;
+  vector<string> missingMasters;
 };
 
 string originOf(const unordered_map<string, string>& origins, const string& key)
@@ -159,6 +160,11 @@ string fingerprint(const FomodOption& option, const Classification& match, const
   case SuggestionReason::Name:
     result = "name|" + lower(match.matchedModName) + "=" + originOf(origins, "mod:" + lower(match.matchedModName));
     break;
+  case SuggestionReason::MissingMasters:
+    result = "missing";
+    for (const auto& master : match.missingMasters)
+      result += "|" + lower(master);
+    break;
   default:
     break;
   }
@@ -170,8 +176,23 @@ Classification classify(const FomodOption& option, const string& ownerName, cons
 {
   // Any installed plugin of the option means the option (or a part of it) is already in the setup.
   if (ranges::any_of(option.plugins,
-          [&](const OptionPlugin& plugin) { return installed.contains(lower(baseName(plugin.fileName))); }))
-    return { true };
+          [&](const OptionPlugin& plugin) { return installed.contains(lower(baseName(plugin.fileName))); })) {
+    // An installed plugin whose master is gone: a missing dependency.
+    Classification result { true };
+    unordered_set<string> seen;
+    for (const auto& plugin : option.plugins) {
+      if (!installed.contains(lower(baseName(plugin.fileName))))
+        continue;
+      for (const auto& master : plugin.masters)
+        if (!installed.contains(lower(master)) && seen.insert(lower(master)).second)
+          result.missingMasters.push_back(master);
+    }
+    if (!result.missingMasters.empty()) {
+      result.tier   = SuggestionTier::MissingMasters;
+      result.reason = SuggestionReason::MissingMasters;
+    }
+    return result;
+  }
   if (option.selectionState == SelectionState::Selected)
     return {};
 
@@ -363,6 +384,7 @@ void PatchFinder::refresh()
       if (const auto it = dismissed.find(dismissKey(row.modId, option)); it != dismissed.end())
         optionRow.dismissNote = it->second.note;
       optionRow.alreadyInstalled = result.alreadyInstalled;
+      optionRow.missingMasters   = result.missingMasters;
       optionRow.mastersMissing   = !option.plugins.empty()
           && ranges::all_of(option.plugins, [&](const OptionPlugin& plugin) {
                return ranges::any_of(
@@ -419,6 +441,9 @@ PatchView PatchFinder::view(const PatchQuery& query) const
         case SuggestionTier::Possible:
           ++result.possibleCount;
           break;
+        case SuggestionTier::MissingMasters:
+          ++result.missingMastersCount;
+          break;
         default:
           break;
         }
@@ -465,6 +490,8 @@ SuggestionSection sectionOf(const PatchOptionRow& row)
     return SuggestionSection::MastersPresent;
   case SuggestionReason::Name:
     return SuggestionSection::NameMatched;
+  case SuggestionReason::MissingMasters:
+    return SuggestionSection::MissingMasters;
   default:
     return SuggestionSection::None;
   }
@@ -472,8 +499,8 @@ SuggestionSection sectionOf(const PatchOptionRow& row)
 
 vector<PatchSection> suggestionSections(const PatchView& view)
 {
-  constexpr SuggestionSection order[]
-      = { SuggestionSection::Recommended, SuggestionSection::MastersPresent, SuggestionSection::NameMatched };
+  constexpr SuggestionSection order[] = { SuggestionSection::Recommended, SuggestionSection::MastersPresent,
+    SuggestionSection::NameMatched, SuggestionSection::MissingMasters };
   const auto rank = [&](const PatchOptionRow& row) {
     const auto it = ranges::find(order, sectionOf(row));
     return static_cast<std::size_t>(it - std::begin(order));

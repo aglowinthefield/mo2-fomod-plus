@@ -817,3 +817,47 @@ TEST_F(PatchFinderTest, NoteOnAnOlderDismissalKeepsItHidden)
   EXPECT_EQ(finder.view().suggestedCount, 0);
   EXPECT_EQ(finder.view(query).mods[0].options[0].dismissNote, "Old");
 }
+
+TEST_F(PatchFinderTest, InstalledOptionWithAMissingMasterIsInTheMissingMastersSection)
+{
+  std::vector<FomodOption> options { { "Patch A and B", "ab.esp", { "A.esm", "B.esm" }, "", "" },
+    { "Complete", "full.esp", { "A.esm" }, "", "" }, { "Not installed", "c.esp", { "C.esm" }, "", "" } };
+  writeDatabase(nlohmann::json::array({ FomodDbEntry(42, "Patches", options).toJson() }));
+  mInstalled.plugins = { "ab.esp", "A.esm", "full.esp" };
+  auto finder        = makeFinder();
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+
+  const auto view = finder.view(PatchQuery::allOpenTiers());
+  EXPECT_EQ(view.missingMastersCount, 1);
+  const auto sections = suggestionSections(view);
+  ASSERT_EQ(sections.size(), 1);
+  EXPECT_EQ(sections[0].kind, SuggestionSection::MissingMasters);
+  ASSERT_EQ(sections[0].mods[0].options.size(), 1);
+  const auto& row = sections[0].mods[0].options[0];
+  EXPECT_EQ(row.option.name, "Patch A and B");
+  EXPECT_TRUE(row.alreadyInstalled);
+  EXPECT_EQ(row.missingMasters, std::vector<std::string> { "B.esm" });
+
+  // It can be dismissed, and it comes back when another master goes missing.
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Dismiss, row.handle }).completed);
+  EXPECT_EQ(finder.view().missingMastersCount, 0);
+  mInstalled.plugins = { "ab.esp", "full.esp" };
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  EXPECT_EQ(finder.view().missingMastersCount, 2);
+}
+
+TEST_F(PatchFinderTest, MissingMastersSectionIsBelowNameMatched)
+{
+  std::vector<FomodOption> installed { { "Broken", "ab.esp", { "Gone.esm" }, "", "" } };
+  std::vector<FomodOption> named { { "Immersive Armors", "", {}, "", "" } };
+  writeDatabase(nlohmann::json::array(
+      { FomodDbEntry(1, "Broken FOMOD", installed).toJson(), FomodDbEntry(2, "Named FOMOD", named).toJson() }));
+  mInstalled.plugins  = { "ab.esp" };
+  mInstalled.modNames = { "Immersive Armors" };
+  auto finder         = makeFinder();
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  const auto sections = suggestionSections(finder.view(PatchQuery::allOpenTiers()));
+  ASSERT_EQ(sections.size(), 2);
+  EXPECT_EQ(sections[0].kind, SuggestionSection::NameMatched);
+  EXPECT_EQ(sections[1].kind, SuggestionSection::MissingMasters);
+}

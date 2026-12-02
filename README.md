@@ -23,6 +23,8 @@ Supports all features of the original FOMOD installer, and adds a few new ones.
   - Sections: "Suggested" (the FOMOD conditions now recommend the option), "All Masters Present" (all masters of a
     plugin of the option are installed) and "Name Matched" (only the option name matches an installed mod).
     Options that you turned off during install are in the section of their match, and their reason says so.
+  - "Missing Masters" lists options you installed whose plugin needs a master that is not installed now, for
+    example after you removed a mod that an installed patch needs.
   - "Find Options for Mod..." lists every tracked FOMOD option that names a plugin of an installed mod.
   - "Reinstall Mod" replaces the existing mod, restores your earlier choices, and marks the listed options in
     yellow. The Patch Finder window stays open during the install.

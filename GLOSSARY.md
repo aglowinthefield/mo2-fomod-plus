@@ -12,7 +12,7 @@ _Avoid_: Available patch (as a synonym for a suggestion)
 An option the user deselected during install that now qualifies as a patch suggestion. It uses the same match test as other suggestions, so it is listed in the **section** of its match. Its reason text says that the user turned it off, because some deselections are deliberate.
 
 **Section**:
-A block of the Patch Finder list, by what the option matches: "Suggested" (its FOMOD conditions now give Recommended or Required), "All Masters Present" (all masters of one of its plugins are installed) and "Name Matched" (a possible match). Each mod shows once, in its highest section.
+A block of the Patch Finder list, by what the option matches: "Suggested" (its FOMOD conditions now give Recommended or Required), "All Masters Present" (all masters of one of its plugins are installed) and "Name Matched" (a possible match) and "Missing Masters" (an installed option whose plugin needs a master that is not installed). Each mod shows once, in its highest section.
 
 **Possible match**:
 An option with no plugin file and no evaluable condition whose name matches an installed mod by whole words. It is a weak signal and never appears in MO2 notifications.
