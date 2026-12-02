@@ -168,7 +168,9 @@ QString FomodPlusPatchFinder::reasonText(const PatchOptionRow& row)
     return tr("Installed.");
   if (row.option.selectionState == SelectionState::Selected)
     return tr("Selected during install.");
-  return tr("Not usable with your current load order.");
+  if (row.mastersMissing)
+    return tr("A master of its plugin is not installed.");
+  return tr("Its FOMOD condition does not match your setup yet.");
 }
 #pragma endregion
 
@@ -183,19 +185,22 @@ void FomodPlusPatchFinder::onModInstalled(IModInterface* mod)
   if (!result.completed || !settingEnabled(QStringLiteral("notify_after_install")))
     return;
 
+  // The user has just gone through the FOMOD of this mod, so its own options are left out.
   PatchQuery newQuery;
-  newQuery.newOnly = true;
-  const auto fresh = mPatchFinder->view(newQuery);
+  newQuery.newOnly        = true;
+  newQuery.excludeModId   = mod->nexusId();
+  newQuery.excludeModName = mod->name().toStdString();
+  const auto fresh        = mPatchFinder->view(newQuery);
 
-  // Options that name a plugin of the new mod, but do not qualify yet (for example, a FOMOD
-  // condition needs the plugin to be active). These are the "what does this mod unlock" list.
+  // Options of other FOMODs that name a plugin of the new mod and have all their masters installed, but do not
+  // qualify yet (a FOMOD condition still blocks them, for example the plugin must be active first).
   PatchView waiting;
   const auto plugins = pluginsOfMod(mod);
   if (!plugins.isEmpty()) {
-    PatchQuery referenceQuery;
+    std::vector<std::string> names;
     for (const auto& plugin : plugins)
-      referenceQuery.referencedPlugins.push_back(plugin.toStdString());
-    waiting = mPatchFinder->view(referenceQuery);
+      names.push_back(plugin.toStdString());
+    waiting = mPatchFinder->view(PatchQuery::waitingFor(std::move(names), mod->nexusId(), mod->name().toStdString()));
   }
 
   constexpr int maxLines = 20;
@@ -218,9 +223,7 @@ void FomodPlusPatchFinder::onModInstalled(IModInterface* mod)
   QString waitingHtml;
   for (const auto& owner : waiting.mods)
     for (const auto& row : owner.options)
-      if (row.tier == SuggestionTier::None && !row.dismissed && !row.alreadyInstalled
-          && row.option.selectionState != SelectionState::Selected)
-        addLine(waitingHtml, owner, row);
+      addLine(waitingHtml, owner, row);
   if (freshHtml.isEmpty() && waitingHtml.isEmpty())
     return;
 
@@ -228,8 +231,8 @@ void FomodPlusPatchFinder::onModInstalled(IModInterface* mod)
   if (!freshHtml.isEmpty())
     text += tr("<p>These options in earlier FOMODs may now apply:</p>") + "<ul>" + freshHtml + "</ul>";
   if (!waitingHtml.isEmpty())
-    text += tr("<p>These options in earlier FOMODs name a plugin of this mod, but do not apply yet "
-               "(for example, the plugin must be active first):</p>")
+    text += tr("<p>These options in earlier FOMODs name a plugin of this mod. Their masters are installed, but a "
+               "FOMOD condition does not match yet (for example, the plugin must be active first):</p>")
         + "<ul>" + waitingHtml + "</ul>";
   if (hidden > 0)
     text += tr("<p>And %1 more. Open Patch Finder to see all of them.</p>").arg(hidden);

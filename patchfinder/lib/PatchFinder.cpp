@@ -258,6 +258,11 @@ void PatchFinder::refresh()
         result.tier == SuggestionTier::Suggested, dismissed.contains(dismissKey(row.modId, option)), result.tier,
         result.reason, std::move(result.matchedModName) };
       optionRow.alreadyInstalled = result.alreadyInstalled;
+      optionRow.mastersMissing   = !option.plugins.empty()
+          && ranges::all_of(option.plugins, [&](const OptionPlugin& plugin) {
+               return ranges::any_of(
+                   plugin.masters, [&](const string& master) { return !installedPlugins.contains(lower(master)); });
+             });
       optionRow.isNew            = entryExisted && optionRow.tier != SuggestionTier::None && !optionRow.dismissed
           && !previousQualifying.contains(optionKey(row, option));
       row.options.push_back(std::move(optionRow));
@@ -287,7 +292,10 @@ PatchView PatchFinder::view(const PatchQuery& query) const
   unordered_set<string> referenced;
   for (const auto& plugin : query.referencedPlugins)
     referenced.insert(lower(plugin));
+  const auto excludeName = lower(query.excludeModName);
   for (const auto& mod : mMods) {
+    const bool excluded = (query.excludeModId > 0 && mod.modId == query.excludeModId)
+        || (!excludeName.empty() && lower(mod.displayName) == excludeName);
     PatchModRow row { mod.modId, mod.displayName, {} };
     bool hasSuggestion = false;
     for (const auto& option : mod.options) {
@@ -310,13 +318,16 @@ PatchView PatchFinder::view(const PatchQuery& query) const
         if (option.isNew)
           ++result.newCount;
       }
-      bool include = true;
+      bool include = !excluded;
       if (!referenced.empty())
-        include = references(option.option, referenced);
+        include = include && references(option.option, referenced)
+            && (!query.waitingOnly
+                || (option.tier == SuggestionTier::None && !option.dismissed && !option.alreadyInstalled
+                    && !option.mastersMissing && option.option.selectionState != SelectionState::Selected));
       else if (query.newOnly)
-        include = open && option.isNew;
+        include = include && open && option.isNew;
       else if (query.suggestionsOnly)
-        include = open && (query.anyOpenTier || option.tier == query.tier);
+        include = include && open && (query.anyOpenTier || option.tier == query.tier);
       if (!include)
         continue;
       const auto& value = option.option;

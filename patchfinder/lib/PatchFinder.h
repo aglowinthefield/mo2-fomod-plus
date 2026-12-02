@@ -53,6 +53,8 @@ struct PatchOptionRow {
   bool isNew = false;
   // A plugin of the option is installed.
   bool alreadyInstalled = false;
+  // Each plugin of the option has a master that is not installed, so the option cannot apply now.
+  bool mastersMissing = false;
 };
 
 struct PatchModRow {
@@ -72,6 +74,24 @@ struct PatchQuery {
   std::vector<std::string> referencedPlugins;
   // With suggestionsOnly: undismissed rows of every tier other than None. `tier` is ignored.
   bool anyOpenTier = false;
+
+  // With referencedPlugins: only options that are not chosen, not installed, not dismissed, do not apply yet,
+  // and have all masters installed (a FOMOD condition still blocks them).
+  bool waitingOnly = false;
+  // Leave out the FOMOD of this mod: by Nexus ID when it is above 0, or by name (any case).
+  int excludeModId = 0;
+  std::string excludeModName;
+
+  // The options of other FOMODs that name one of `plugins` and wait only for a condition.
+  [[nodiscard]] static PatchQuery waitingFor(std::vector<std::string> plugins, int ownModId, std::string ownModName)
+  {
+    PatchQuery query;
+    query.referencedPlugins = std::move(plugins);
+    query.waitingOnly       = true;
+    query.excludeModId      = ownModId;
+    query.excludeModName    = std::move(ownModName);
+    return query;
+  }
 
   [[nodiscard]] static PatchQuery allOpenTiers()
   {

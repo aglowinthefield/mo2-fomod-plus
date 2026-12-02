@@ -594,3 +594,26 @@ TEST_F(PatchFinderTest, SectionsShowEachModOnceInItsHighestTier)
   ASSERT_EQ(sections[2].mods.size(), 1);
   EXPECT_EQ(sections[2].mods[0].displayName, "Name only");
 }
+
+TEST_F(PatchFinderTest, WaitingOptionsSkipTheOwnFomodAndOptionsWithMissingMasters)
+{
+  StoredTypePattern recommended { "Recommended", { "And", { { "New.esp", "Active" } }, {}, {} } };
+  const std::vector<FomodOption> own { { "HIMBO", "himbo patch.esp", { "New.esp", "HIMBO.esp" }, "", "" } };
+  const std::vector<FomodOption> other { { "Needs missing", "a.esp", { "New.esp", "Missing.esm" }, "", "" },
+    { "Needs activation", "", {}, "", "", SelectionState::Available, { recommended } },
+    { "Chosen", "", {}, "", "", SelectionState::Selected, { recommended } } };
+  writeDatabase(nlohmann::json::array(
+      { FomodDbEntry(7, "New Mod", own).toJson(), FomodDbEntry(8, "Older Mod", other).toJson() }));
+  mInstalled.plugins.insert("New.esp");
+  auto finder = makeFinder();
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+
+  const auto view = finder.view(PatchQuery::waitingFor({ "new.esp" }, 7, "New Mod"));
+  ASSERT_EQ(view.mods.size(), 1);
+  EXPECT_EQ(view.mods[0].displayName, "Older Mod");
+  ASSERT_EQ(view.mods[0].options.size(), 1);
+  EXPECT_EQ(view.mods[0].options[0].option.name, "Needs activation");
+
+  // The same mod name without a Nexus ID is also the own FOMOD.
+  EXPECT_EQ(finder.view(PatchQuery::waitingFor({ "new.esp" }, 0, "older mod")).mods.size(), 0);
+}
