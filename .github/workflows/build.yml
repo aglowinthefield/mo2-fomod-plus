@@ -39,7 +39,9 @@ jobs:
             qt_arch: "win64_msvc2022_64"
             qt_dir: "msvc2022_64"
           - name: "beta12"
-            uibase_ref: "v2.6.0-dev.5"
+            # MO2 2.5.3-beta.12 (revision d127ee08) ships uibase master at this commit.
+            # v2.6.0-dev.5 has a different IOrganizer vtable, so plugins built with it call wrong functions.
+            uibase_ref: "edc09d390348244c2e00d189058140bae5d92934"
             archive_ref: "master"
             cmake_common_ref: "v2.6.0-dev.1"
             qt: "6.11.1"

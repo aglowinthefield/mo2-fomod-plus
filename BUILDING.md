@@ -200,7 +200,13 @@ those names):
 | Artifact | uibase ref       | cmake_common ref | Qt     |
 |----------|------------------|------------------|--------|
 | beta11   | `v2.5.3-beta.2`  | `v2.5.3-beta.2`  | 6.11.0 |
-| beta12   | `v2.6.0-dev.5`   | `v2.6.0-dev.1`   | 6.11.1 |
+| beta12   | `edc09d3` (master, 2026-10-06) | `v2.6.0-dev.1`   | 6.11.1 |
+
+The plugins must be built against the same uibase as the MO2 that loads them.
+uibase does not keep a stable ABI: in the MO2 2.5.3-beta.12 uibase, `IOrganizer`
+has new virtual functions in the middle of its vtable (for example
+`instanceName()`). A plugin built against an older uibase calls the wrong MO2
+functions. With MO2 2.5.3-beta.12 this is the probable cause of "invalid map<K, T> key" at plugin load.
 
 ### Why no 2.5.2 artifact
 
