@@ -9,6 +9,9 @@
 #include <optional>
 #include <qtmetamacros.h>
 
+#include <QSet>
+#include <QString>
+
 class QMainWindow;
 class QTreeWidget;
 
@@ -69,6 +72,8 @@ private:
   // Kept when the window is built again after an action.
   mutable QString mSearchText;
   mutable bool mBrowseOpen = false;
+  // The options that the user checked in the list (see optionKey), for the dismiss buttons.
+  mutable QSet<QString> mCheckedOptions;
 
   void rebuild() const;
   void addFreshnessBanner(const PatchView& view) const;
@@ -94,6 +99,8 @@ private:
   void editNote(const PatchHandle& handle, const std::string& current) const;
   void addOptionTreeMenu(QTreeWidget* tree, const std::function<void()>& refill) const;
   void showDismissedDialog() const;
+  void updateDismissBar() const;
+  void dismissChecked(const std::string& note) const;
   [[nodiscard]] static QStringList pluginsOfMod(const IModInterface* mod);
   [[nodiscard]] static QString reasonText(const PatchOptionRow& row);
   [[nodiscard]] static QString sectionTitle(SuggestionSection section);

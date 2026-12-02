@@ -28,6 +28,8 @@ Supports all features of the original FOMOD installer, and adds a few new ones.
   - "Find Options for Mod..." lists every tracked FOMOD option that names a plugin of an installed mod.
   - "Reinstall Mod" replaces the existing mod, restores your earlier choices, and marks the listed options in
     yellow. The Patch Finder window stays open during the install.
+  - Check options in the list, then click a button under the top bar to dismiss them with a preset note
+    ("Optional", "Missing Master", "Broken", "Alternate Option", "Mismatch"), or "Dismiss..." to type a note.
   - Right-click an option to dismiss it, with an optional note that says why. A dismissed option comes back by itself when what it matches changes
     (for example an update of the mod that it patches), or when it matches a new mod. "Dismissed (N)..." lists
     the dismissed options with their notes. Click a column header to sort by it. There you can restore them and

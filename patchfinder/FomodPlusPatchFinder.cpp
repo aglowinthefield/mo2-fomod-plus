@@ -12,6 +12,7 @@
 #include <stdexcept>
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QDialog>
 #include <QDir>
 #include <QFile>
@@ -439,6 +440,13 @@ void FomodPlusPatchFinder::applyAction(PatchAction action) const
 
 void FomodPlusPatchFinder::rebuild() const
 {
+  // Forget checked options that are not listed any more.
+  QSet<QString> listed;
+  for (const auto& mod : mPatchFinder->view(PatchQuery::allOpenTiers()).mods)
+    for (const auto& row : mod.options)
+      listed.insert(optionKey(mod, row));
+  mCheckedOptions.intersect(listed);
+
   // Keep the place of the user in the lists: scroll positions and the expanded mods of the browse tree.
   int suggestedScroll = -1;
   int browseScroll    = -1;
@@ -570,6 +578,30 @@ void FomodPlusPatchFinder::setupPatchList() const
 
   mainLayout->addLayout(topBar);
 
+  // Dismiss the checked options, with a preset note or with a note that the user types.
+  auto* dismissBar   = new QHBoxLayout();
+  auto* checkedLabel = new QLabel(mDialog);
+  checkedLabel->setObjectName("checkedCount");
+  dismissBar->addWidget(checkedLabel);
+  dismissBar->addStretch(1);
+  for (const auto& preset :
+      { tr("Optional"), tr("Missing Master"), tr("Broken"), tr("Alternate Option"), tr("Mismatch") }) {
+    auto* button = new QPushButton(preset, mDialog);
+    button->setObjectName("dismissChecked");
+    button->setToolTip(tr("Dismiss the checked options with the note \"%1\".").arg(preset));
+    connect(button, &QPushButton::clicked, mDialog, [this, preset] { dismissChecked(preset.toStdString()); });
+    dismissBar->addWidget(button);
+  }
+  auto* dismissButton = new QPushButton(tr("Dismiss..."), mDialog);
+  dismissButton->setObjectName("dismissChecked");
+  dismissButton->setToolTip(tr("Dismiss the checked options with a note that you type."));
+  connect(dismissButton, &QPushButton::clicked, mDialog, [this] {
+    if (const auto note = askNote(tr("Dismiss Options"), {}))
+      dismissChecked(*note);
+  });
+  dismissBar->addWidget(dismissButton);
+  mainLayout->addLayout(dismissBar);
+
   // Scroll area for the suggested patches list
   auto* scrollArea = new QScrollArea(mDialog);
   scrollArea->setObjectName("suggestedScroll");
@@ -661,6 +693,45 @@ void FomodPlusPatchFinder::setupPatchList() const
   statsLabel->setVisible(view.freshness != PatchFreshness::Unavailable);
   statsLabel->setAlignment(Qt::AlignRight);
   mainLayout->addWidget(statsLabel);
+  updateDismissBar();
+}
+
+void FomodPlusPatchFinder::updateDismissBar() const
+{
+  const bool enabled = !mCheckedOptions.isEmpty() && mPatchFinder->view().canModify;
+  for (auto* button : mDialog->findChildren<QPushButton*>("dismissChecked"))
+    button->setEnabled(enabled);
+  if (auto* label = mDialog->findChild<QLabel*>("checkedCount"))
+    label->setText(mCheckedOptions.isEmpty()
+            ? tr("Check options to dismiss them:")
+            : tr("%1 options checked. Dismiss them as:").arg(static_cast<qulonglong>(mCheckedOptions.size())));
+}
+
+void FomodPlusPatchFinder::dismissChecked(const std::string& note) const
+{
+  // Each action makes a new revision, so the handle of each option is read again before its action.
+  QStringList errors;
+  for (const auto& key : QStringList(mCheckedOptions.cbegin(), mCheckedOptions.cend())) {
+    bool found = false;
+    for (const auto& mod : mPatchFinder->view(PatchQuery::allOpenTiers()).mods) {
+      for (const auto& row : mod.options) {
+        if (optionKey(mod, row) != key)
+          continue;
+        found             = true;
+        const auto result = mPatchFinder->apply({ PatchActionKind::Dismiss, row.handle, note });
+        if (!result.completed && !result.error.empty() && !errors.contains(QString::fromStdString(result.error)))
+          errors << QString::fromStdString(result.error);
+        break;
+      }
+      if (found)
+        break;
+    }
+  }
+  mCheckedOptions.clear();
+  notifyChanged();
+  if (!errors.isEmpty())
+    QMessageBox::warning(mDialog, tr("Patch Finder"), errors.join("\n"));
+  QTimer::singleShot(0, mDialog, [this] { rebuild(); });
 }
 
 // ── Populate Suggested Patches ──────────────────────────────────────────────
@@ -805,8 +876,18 @@ void FomodPlusPatchFinder::populateSuggested(QWidget* container, const QString& 
         auto nameText = QString::fromStdString(option->name);
         if (sectionOf(row) != section.kind)
           nameText += "  [" + sectionTitle(sectionOf(row)) + "]";
-        auto* nameLabel = new QLabel(nameText, optionWidget);
-        optionLayout->addWidget(nameLabel);
+        // Check the option to dismiss it with the buttons under the top bar.
+        auto* nameBox   = new QCheckBox(nameText, optionWidget);
+        const auto key  = optionKey(mod, row);
+        nameBox->setChecked(mCheckedOptions.contains(key));
+        connect(nameBox, &QCheckBox::toggled, mDialog, [this, key](const bool checked) {
+          if (checked)
+            mCheckedOptions.insert(key);
+          else
+            mCheckedOptions.remove(key);
+          updateDismissBar();
+        });
+        optionLayout->addWidget(nameBox);
 
         // Each plugin file of the option, with its masters, in smaller, dimmer text
         for (const auto& plugin : option->plugins) {
