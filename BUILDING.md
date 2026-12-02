@@ -192,14 +192,11 @@ Neovim startup command should build or deploy plugins automatically.
 
 ## CI
 
-`.github/workflows/build.yml` builds artifacts for three MO2 lines by compiling
-uibase/archive from pinned refs. The "beta11"/"beta12" labels are approximated
-with the closest official `modorganizer-uibase` tags (none are published under
-those names):
+`.github/workflows/build.yml` builds one artifact, for MO2 2.5.3-beta.12, by compiling
+uibase/archive from the refs that this MO2 version uses:
 
-| Artifact | uibase ref       | cmake_common ref | Qt     |
-|----------|------------------|------------------|--------|
-| beta11   | `v2.5.3-beta.2`  | `v2.5.3-beta.2`  | 6.11.0 |
+| Artifact | uibase ref                     | cmake_common ref | Qt     |
+|----------|--------------------------------|------------------|--------|
 | beta12   | `edc09d3` (master, 2026-10-06) | `06addb8`        | 6.11.1 |
 
 The plugins must be built against the same uibase as the MO2 that loads them.
@@ -217,5 +214,4 @@ fmt, googletest each built the umbrella way). That environment is produced by
 MO2's classic [`mob`](https://github.com/ModOrganizer2/mob) tool, not by a few CI
 steps — and the modern `build-with-mob-action` doesn't fit it either (`2_5_x`
 ships no `CMakePresets`, and `mob.ini` pins Qt 6.11). Producing a 2.5.2 artifact
-would require a separate, heavyweight mob-based workflow. Given 2.5.2 → 2.5.3 is a
-minor bump, the `beta11` build (uibase `2.5.3-beta.2`) is the closest available.
+would require a separate, heavyweight mob-based workflow.

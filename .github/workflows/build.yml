@@ -23,21 +23,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # MO2 label -> approximated official refs. There are no official
-          # "beta11"/"beta12" uibase tags; these are the closest published refs.
+          # Only MO2 2.5.3-beta.12 is built. Plugins must use the uibase of the MO2 that loads them.
           #
           # NOTE: 2.5.2 is intentionally omitted. That era uses the classic "mob"
           # umbrella build (mo2.cmake requires BOOST_ROOT + FMT_ROOT + PYTHON_ROOT
           # and a modorganizer_super layout), which can't be reproduced with a few
-          # CI steps. Building a 2.5.2 artifact would need a separate heavyweight
-          # mob workflow. See BUILDING.md.
-          - name: "beta11"
-            uibase_ref: "v2.5.3-beta.2"
-            archive_ref: "master"
-            cmake_common_ref: "v2.5.3-beta.2"
-            qt: "6.11.0"
-            qt_arch: "win64_msvc2022_64"
-            qt_dir: "msvc2022_64"
+          # CI steps. See BUILDING.md.
           - name: "beta12"
             # MO2 2.5.3-beta.12 (revision d127ee08) ships uibase master at this commit.
             # v2.6.0-dev.5 has a different IOrganizer vtable, so plugins built with it call wrong functions.
