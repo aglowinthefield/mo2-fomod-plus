@@ -66,6 +66,9 @@ private:
   mutable std::unique_ptr<PatchFinder> mPatchFinder { nullptr };
   std::optional<RescanResult> mRescanResult;
   RescanOptions mRescanOptions;
+  // Kept when the window is built again after an action.
+  mutable QString mSearchText;
+  mutable bool mBrowseOpen = false;
 
   void rebuild() const;
   void addFreshnessBanner(const PatchView& view) const;
@@ -86,6 +89,8 @@ private:
   void onModInstalled(IModInterface* mod);
   void showFindForModDialog() const;
   void populateOptionTree(QTreeWidget* tree, const PatchQuery& query) const;
+  void addOptionTreeMenu(QTreeWidget* tree, const std::function<void()>& refill) const;
+  void showDismissedDialog() const;
   [[nodiscard]] static QStringList pluginsOfMod(const IModInterface* mod);
   [[nodiscard]] static QString reasonText(const PatchOptionRow& row);
   [[nodiscard]] static QString tierTitle(SuggestionTier tier);

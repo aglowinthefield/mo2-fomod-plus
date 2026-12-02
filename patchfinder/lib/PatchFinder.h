@@ -6,6 +6,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -19,7 +20,8 @@ struct PatchHandle {
   std::size_t option     = 0;
 };
 
-enum class PatchActionKind { Refresh, Dismiss, Reinstall, Rescan };
+// Restore removes the dismissal of one option (by handle). RestoreAll removes every dismissal.
+enum class PatchActionKind { Refresh, Dismiss, Reinstall, Rescan, Restore, RestoreAll };
 
 struct PatchAction {
   PatchActionKind kind = PatchActionKind::Refresh;
@@ -56,6 +58,9 @@ struct PatchOptionRow {
   bool alreadyInstalled = false;
   // Each plugin of the option has a master that is not installed, so the option cannot apply now.
   bool mastersMissing = false;
+  // What the option matches now: the plugins, conditions or mod name, with the mods that supply them.
+  // A dismissal is kept only while this stays the same. Empty for tier None.
+  std::string matchFingerprint;
 };
 
 struct PatchModRow {
@@ -76,6 +81,8 @@ struct PatchQuery {
   std::vector<std::string> referencedPlugins;
   // With suggestionsOnly: undismissed rows of every tier other than None. `tier` is ignored.
   bool anyOpenTier = false;
+  // Only dismissed rows that are hidden now. Ignores the other filters, except `filter`.
+  bool dismissedOnly = false;
 
   // With referencedPlugins: only options that are not chosen, not installed, not dismissed, do not apply yet,
   // and have all masters installed (a FOMOD condition still blocks them).
@@ -113,6 +120,7 @@ struct PatchView {
   std::size_t deselectedCount   = 0;
   std::size_t possibleCount     = 0;
   std::size_t newCount          = 0;
+  std::size_t dismissedCount    = 0; // Options that a dismissal hides now.
   bool canModify                = false;
   bool canRefresh               = true;
   bool canRescan                = true;
@@ -149,6 +157,9 @@ struct PatchFinderInputs {
     std::unordered_set<std::string> plugins;
     PluginStateResolver resolve;
     std::vector<std::string> modNames; // For name matching of options with no plugin and no condition.
+    // What supplies each plugin and mod, for example "Mod name@1.2@archive.7z". Keys: the plugin file name in lower
+    // case, and "mod:" + the mod name in lower case. When an origin changes, the dismissals that use it end.
+    std::unordered_map<std::string, std::string> origins;
   };
   std::function<InstalledState()> captureInstalled;
   std::function<bool(int modId, const std::string& displayName, const std::string& archiveStamp)> reinstall;

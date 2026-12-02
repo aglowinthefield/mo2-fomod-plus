@@ -6,6 +6,7 @@
 #include <QSaveFile>
 #include <QScopedValueRollback>
 #include <algorithm>
+#include <map>
 
 using namespace std;
 
@@ -15,7 +16,15 @@ string dismissKey(int modId, const FomodOption& option)
   return to_string(modId) + ":" + (option.fileName.empty() ? option.name : option.fileName);
 }
 
-unordered_set<string> loadDismissed(const string& basePath)
+// A dismissed option. An empty match means: dismissed for good (entries from versions before matches existed).
+struct Dismissal {
+  string match;
+  string label; // "FOMOD name: option name", for people who read the file.
+};
+using Dismissals = map<string, Dismissal>;
+
+// The file is a JSON array. An entry is a key string (older versions), or {"key", "match", "label"}.
+Dismissals loadDismissed(const string& basePath)
 {
   const auto path = filesystem::path(basePath) / "fomod-dismissed.json";
   if (!filesystem::exists(path))
@@ -27,23 +36,40 @@ unordered_set<string> loadDismissed(const string& basePath)
   if (!json.is_array())
     throw runtime_error(
         QCoreApplication::translate("PatchFinder", "Dismissed patches must contain an array.").toStdString());
-  unordered_set<string> dismissed;
-  for (const auto& key : json)
-    dismissed.insert(key.get<string>());
+  Dismissals dismissed;
+  for (const auto& item : json) {
+    if (item.is_string())
+      dismissed[item.get<string>()] = {};
+    else
+      dismissed[item.at("key").get<string>()] = { item.value("match", ""), item.value("label", "") };
+  }
   return dismissed;
 }
 
-void saveDismissed(const string& basePath, const unordered_set<string>& dismissed)
+void saveDismissed(const string& basePath, const Dismissals& dismissed)
 {
   const auto path = filesystem::path(basePath) / "fomod-dismissed.json";
   QSaveFile file(QString::fromStdString(path.string()));
-  const auto data = nlohmann::json(dismissed).dump(2);
+  auto json = nlohmann::json::array();
+  for (const auto& [key, dismissal] : dismissed) {
+    if (dismissal.match.empty())
+      json.push_back(key);
+    else
+      json.push_back({ { "key", key }, { "match", dismissal.match }, { "label", dismissal.label } });
+  }
+  const auto data = json.dump(2);
   if (!file.open(QIODevice::WriteOnly)
       || file.write(data.data(), static_cast<qint64>(data.size())) != static_cast<qint64>(data.size())
       || !file.commit())
     throw runtime_error(QCoreApplication::translate("PatchFinder", "Cannot save dismissed patches: %1")
             .arg(file.errorString())
             .toStdString());
+}
+
+bool hidesOption(const Dismissals& dismissed, const string& key, const string& fingerprint)
+{
+  const auto it = dismissed.find(key);
+  return it != dismissed.end() && (it->second.match.empty() || it->second.match == fingerprint);
 }
 
 string lower(const string& value)
@@ -90,6 +116,51 @@ struct Classification {
   SuggestionReason reason = SuggestionReason::None;
   string matchedModName;
 };
+
+string originOf(const unordered_map<string, string>& origins, const string& key)
+{
+  const auto it = origins.find(key);
+  return it == origins.end() ? string() : it->second;
+}
+
+// Everything the match of a qualifying option depends on. See PatchOptionRow::matchFingerprint.
+string fingerprint(const FomodOption& option, const Classification& match, const unordered_set<string>& installed,
+    const PluginStateResolver& resolve, const unordered_map<string, string>& origins)
+{
+  string result;
+  switch (match.reason) {
+  case SuggestionReason::Masters:
+    result = "masters";
+    for (const auto& plugin : option.plugins) {
+      if (plugin.masters.empty()
+          || !ranges::all_of(plugin.masters, [&](const string& master) { return installed.contains(lower(master)); }))
+        continue;
+      result += "|" + lower(baseName(plugin.fileName)) + ":";
+      for (const auto& master : plugin.masters)
+        result += lower(master) + "=" + originOf(origins, lower(master)) + ";";
+    }
+    break;
+  case SuggestionReason::Conditions: {
+    result = "conditions|" + ConditionEvaluator::resolveMatchingType(option.typePatterns, resolve);
+    vector<string> files;
+    for (const auto& pattern : option.typePatterns)
+      collectConditionFiles(pattern.dependencies, files);
+    ranges::sort(files);
+    files.erase(ranges::unique(files).begin(), files.end());
+    for (const auto& file : files) {
+      const auto name = lower(baseName(file));
+      result += "|" + name + "=" + resolve(file) + "=" + originOf(origins, name);
+    }
+    break;
+  }
+  case SuggestionReason::Name:
+    result = "name|" + lower(match.matchedModName) + "=" + originOf(origins, "mod:" + lower(match.matchedModName));
+    break;
+  default:
+    break;
+  }
+  return result;
+}
 
 Classification classify(const FomodOption& option, const string& ownerName, const unordered_set<string>& installed,
     const PluginStateResolver& resolve, const NameMatcher& names)
@@ -152,7 +223,8 @@ PatchActionResult PatchFinder::apply(PatchAction action)
   if (mBusy)
     return { false, false,
       QCoreApplication::translate("PatchFinder", "Another Patch Finder action is already running.").toStdString() };
-  if (action.kind == PatchActionKind::Dismiss || action.kind == PatchActionKind::Reinstall) {
+  if (action.kind == PatchActionKind::Dismiss || action.kind == PatchActionKind::Reinstall
+      || action.kind == PatchActionKind::Restore) {
     if (mFreshness != PatchFreshness::Fresh)
       return { false, false,
         QCoreApplication::translate("PatchFinder", "Refresh patch suggestions before changing them.").toStdString() };
@@ -175,9 +247,23 @@ PatchActionResult PatchFinder::apply(PatchAction action)
       if (option.tier == SuggestionTier::None || option.dismissed)
         return { false, false,
           QCoreApplication::translate("PatchFinder", "This patch is not an undismissed suggestion.").toStdString() };
-      auto dismissed = loadDismissed(mBasePath);
-      dismissed.insert(dismissKey(mod.modId, option.option));
+      auto dismissed                                = loadDismissed(mBasePath);
+      dismissed[dismissKey(mod.modId, option.option)] = { option.matchFingerprint,
+        mod.displayName + ": " + option.option.name };
       saveDismissed(mBasePath, dismissed);
+      result.completed = true;
+    } else if (action.kind == PatchActionKind::Restore) {
+      const auto& mod    = mMods[action.handle.mod];
+      const auto& option = mod.options[action.handle.option];
+      if (!option.dismissed)
+        return { false, false,
+          QCoreApplication::translate("PatchFinder", "This patch is not dismissed.").toStdString() };
+      auto dismissed = loadDismissed(mBasePath);
+      dismissed.erase(dismissKey(mod.modId, option.option));
+      saveDismissed(mBasePath, dismissed);
+      result.completed = true;
+    } else if (action.kind == PatchActionKind::RestoreAll) {
+      saveDismissed(mBasePath, {});
       result.completed = true;
     } else if (action.kind == PatchActionKind::Reinstall) {
       const auto& mod  = mMods[action.handle.mod];
@@ -254,9 +340,12 @@ void PatchFinder::refresh()
     const bool entryExisted = previousEntries.contains(entryKey(row));
     for (const auto& option : entry->getOptions()) {
       auto result = classify(option, row.displayName, installedPlugins, installed.resolve, names);
+      auto match  = fingerprint(option, result, installedPlugins, installed.resolve, installed.origins);
       PatchOptionRow optionRow { { revision, mods.size(), row.options.size() }, option,
-        result.tier == SuggestionTier::Suggested, dismissed.contains(dismissKey(row.modId, option)), result.tier,
-        result.reason, std::move(result.matchedModName) };
+        result.tier == SuggestionTier::Suggested,
+        result.tier != SuggestionTier::None && hidesOption(dismissed, dismissKey(row.modId, option), match),
+        result.tier, result.reason, std::move(result.matchedModName) };
+      optionRow.matchFingerprint = std::move(match);
       optionRow.alreadyInstalled = result.alreadyInstalled;
       optionRow.mastersMissing   = !option.plugins.empty()
           && ranges::all_of(option.plugins, [&](const OptionPlugin& plugin) {
@@ -300,6 +389,8 @@ PatchView PatchFinder::view(const PatchQuery& query) const
     bool hasSuggestion = false;
     for (const auto& option : mod.options) {
       const bool open = option.tier != SuggestionTier::None && !option.dismissed;
+      if (option.dismissed)
+        ++result.dismissedCount;
       if (open) {
         switch (option.tier) {
         case SuggestionTier::Suggested:
@@ -319,7 +410,9 @@ PatchView PatchFinder::view(const PatchQuery& query) const
           ++result.newCount;
       }
       bool include = !excluded;
-      if (!referenced.empty())
+      if (query.dismissedOnly)
+        include = option.dismissed;
+      else if (!referenced.empty())
         include = include && references(option.option, referenced)
             && (!query.waitingOnly
                 || (option.tier == SuggestionTier::None && !option.dismissed && !option.alreadyInstalled

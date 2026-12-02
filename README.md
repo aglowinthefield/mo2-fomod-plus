@@ -21,6 +21,13 @@ Supports all features of the original FOMOD installer, and adds a few new ones.
   - "Find Options for Mod..." lists every tracked FOMOD option that names a plugin of an installed mod.
   - "Reinstall Mod" replaces the existing mod, restores your earlier choices, and marks the listed options in
     yellow. The Patch Finder window stays open during the install.
+  - Right-click an option to dismiss it. A dismissed option comes back by itself when what it matches changes
+    (for example an update of the mod that it patches), or when it matches a new mod. "Dismissed (N)..." lists
+    the dismissed options and restores them. You can also right-click a dismissed option in
+    "Browse all tracked options" to restore it.
+  - FOMODs with the same Nexus ID but different names (for example a main file and a patches file) are recorded
+    apart. When an update replaces a mod and its FOMOD has a new name, the record of the old archive is removed
+    (only if the old archive is still in the downloads folder).
   - Run "Rescan" once after an update, so that older FOMOD records get all plugins of each option.
     "New and Changed" unpacks only archives that are not recorded yet or that changed. "All" unpacks every
     archive again. Plugins whose masters are already recorded are not unpacked. The setting `rescan_threads`

@@ -662,3 +662,96 @@ TEST_F(PatchFinderTest, ReinstallGetsTheArchiveStampOfTheEntry)
   ASSERT_TRUE(finder.apply({ PatchActionKind::Reinstall, handle }).completed);
   EXPECT_EQ(stamp, "patches.7z|2|2");
 }
+
+TEST_F(PatchFinderTest, DismissalReturnsWhenTheMatchedModChanges)
+{
+  writeDatabase(database());
+  mInstalled.origins = { { "master.esm", "Base@1.0" } };
+  auto finder        = makeFinder();
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Dismiss, finder.view().mods[0].options[0].handle }).completed);
+  EXPECT_EQ(finder.view().suggestedCount, 0);
+  EXPECT_EQ(finder.view().dismissedCount, 1);
+
+  // The same setup keeps it hidden, also after a restart.
+  auto reopened = makeFinder();
+  ASSERT_TRUE(reopened.apply({ PatchActionKind::Refresh }).completed);
+  EXPECT_EQ(reopened.view().suggestedCount, 0);
+
+  // An update of the mod that provides the master brings it back.
+  mInstalled.origins = { { "master.esm", "Base@1.1" } };
+  ASSERT_TRUE(reopened.apply({ PatchActionKind::Refresh }).completed);
+  EXPECT_EQ(reopened.view().suggestedCount, 1);
+  EXPECT_EQ(reopened.view().dismissedCount, 0);
+}
+
+TEST_F(PatchFinderTest, DismissalReturnsWhenTheOptionMatchesSomethingNew)
+{
+  std::vector<FomodOption> options { { "Two patches", "a.esp", { "Master.esm" }, "", "", SelectionState::Available, {},
+      { { "a.esp", { "Master.esm" } }, { "b.esp", { "Later.esm" } } } } };
+  writeDatabase(nlohmann::json::array({ FomodDbEntry(42, "Collection", options).toJson() }));
+  auto finder = makeFinder();
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Dismiss, finder.view().mods[0].options[0].handle }).completed);
+  EXPECT_EQ(finder.view().suggestedCount, 0);
+
+  mInstalled.plugins.insert("Later.esm"); // The second plugin now matches too.
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  EXPECT_EQ(finder.view().suggestedCount, 1);
+}
+
+TEST_F(PatchFinderTest, DismissalOfANameMatchReturnsForAnotherMod)
+{
+  std::vector<FomodOption> options { { "Immersive Armors", "", {}, "", "" } };
+  writeDatabase(nlohmann::json::array({ FomodDbEntry(42, "Collection", options).toJson() }));
+  mInstalled.modNames = { "Immersive Armors" };
+  mInstalled.origins  = { { "mod:immersive armors", "Immersive Armors@8.1" } };
+  auto finder         = makeFinder();
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  const auto possible = finder.view({ true, "", SuggestionTier::Possible });
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Dismiss, possible.mods[0].options[0].handle }).completed);
+  EXPECT_EQ(finder.view().possibleCount, 0);
+
+  mInstalled.origins = { { "mod:immersive armors", "Immersive Armors@8.2" } };
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  EXPECT_EQ(finder.view().possibleCount, 1);
+}
+
+TEST_F(PatchFinderTest, RestoreRemovesOneDismissalAndRestoreAllRemovesEvery)
+{
+  std::vector<FomodOption> options { { "One", "one.esp", { "Master.esm" }, "", "" },
+    { "Two", "two.esp", { "Master.esm" }, "", "" } };
+  writeDatabase(nlohmann::json::array({ FomodDbEntry(42, "Collection", options).toJson() }));
+  auto finder = makeFinder();
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Dismiss, finder.view().mods[0].options[0].handle }).completed);
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Dismiss, finder.view().mods[0].options[0].handle }).completed);
+  EXPECT_EQ(finder.view().dismissedCount, 2);
+
+  auto query          = PatchQuery {};
+  query.dismissedOnly = true;
+  const auto dismissed = finder.view(query);
+  ASSERT_EQ(dismissed.mods.size(), 1);
+  ASSERT_EQ(dismissed.mods[0].options.size(), 2);
+
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Restore, dismissed.mods[0].options[0].handle }).completed);
+  EXPECT_EQ(finder.view().dismissedCount, 1);
+  EXPECT_EQ(finder.view().suggestedCount, 1);
+  // Restore needs a dismissed option.
+  EXPECT_FALSE(finder.apply({ PatchActionKind::Restore, finder.view().mods[0].options[0].handle }).completed);
+
+  ASSERT_TRUE(finder.apply({ PatchActionKind::RestoreAll }).completed);
+  EXPECT_EQ(finder.view().dismissedCount, 0);
+  EXPECT_EQ(finder.view().suggestedCount, 2);
+}
+
+TEST_F(PatchFinderTest, OlderDismissalsWithoutAMatchStayHidden)
+{
+  writeDatabase(database());
+  std::ofstream(mDirectory.filePath("fomod-dismissed.json").toStdString()) << R"(["42:patch.esp"])";
+  mInstalled.origins = { { "master.esm", "Base@2.0" } };
+  auto finder        = makeFinder();
+  ASSERT_TRUE(finder.apply({ PatchActionKind::Refresh }).completed);
+  EXPECT_EQ(finder.view().suggestedCount, 0);
+  EXPECT_EQ(finder.view().dismissedCount, 1);
+}

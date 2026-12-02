@@ -35,6 +35,39 @@
 using namespace MOBase;
 using namespace std;
 
+namespace {
+constexpr int HandleRole    = Qt::UserRole;
+constexpr int DismissedRole = Qt::UserRole + 1;
+constexpr int OpenRole      = Qt::UserRole + 2;
+constexpr int KeyRole       = Qt::UserRole + 3; // Stays the same across refreshes, unlike the handle.
+
+QString optionKey(const PatchModRow& mod, const PatchOptionRow& row)
+{
+  return QString::fromStdString(std::to_string(mod.modId) + "\n" + mod.displayName + "\n" + row.option.step + "\n"
+      + row.option.group + "\n" + row.option.name);
+}
+
+PatchHandle handleOf(const QTreeWidgetItem* item)
+{
+  const auto values = item->data(0, HandleRole).toList();
+  return { values.value(0).toULongLong(), static_cast<std::size_t>(values.value(1).toULongLong()),
+    static_cast<std::size_t>(values.value(2).toULongLong()) };
+}
+
+QString dismissTooltip()
+{
+  return QCoreApplication::translate("FomodPlusPatchFinder",
+      "Hide this option. It comes back when what it matches changes (for example a mod update), or when it matches "
+      "something new.");
+}
+
+// What supplies a plugin or mod: name, version and archive. A change of one of them ends dismissals that use it.
+std::string originText(const IModInterface* mod)
+{
+  return (mod->name() + "@" + mod->version().canonicalString() + "@" + mod->installationFile()).toStdString();
+}
+} // namespace
+
 #pragma region Initialization
 
 bool FomodPlusPatchFinder::init(IOrganizer* organizer)
@@ -66,6 +99,14 @@ bool FomodPlusPatchFinder::init(IOrganizer* organizer)
         if (file->isFile() && isPluginFile(file->name()))
           installed.plugins.insert(file->name().toStdString());
       }
+      installed.origins["mod:" + modName.toLower().toStdString()] = originText(mod);
+    }
+    // The mod that wins each plugin. A dismissal ends when this mod, or its version or archive, changes.
+    for (const auto& plugin : installed.plugins) {
+      const auto name   = QString::fromStdString(plugin);
+      const auto origin = plugins->origin(name);
+      const auto* mod   = origin.isEmpty() ? nullptr : mods->getMod(origin);
+      installed.origins[name.toLower().toStdString()] = mod ? originText(mod) : origin.toStdString();
     }
     installed.resolve = [this, plugins](const std::string& fileName) -> std::string {
       if (!isPluginFile(fileName))
@@ -449,6 +490,13 @@ void FomodPlusPatchFinder::setupPatchList() const
   connect(findForModButton, &QPushButton::clicked, mDialog, [this] { showFindForModDialog(); });
   topBar->addWidget(findForModButton);
 
+  const auto dismissedCount = static_cast<qulonglong>(mPatchFinder->view().dismissedCount);
+  auto* dismissedButton     = new QPushButton(tr("Dismissed (%1)...").arg(dismissedCount), mDialog);
+  dismissedButton->setToolTip(tr("Show the dismissed options and restore them."));
+  dismissedButton->setEnabled(dismissedCount > 0);
+  connect(dismissedButton, &QPushButton::clicked, mDialog, [this] { showDismissedDialog(); });
+  topBar->addWidget(dismissedButton);
+
   auto* rescanButton = new QPushButton(tr("Rescan"), mDialog);
   rescanButton->setEnabled(mPatchFinder->view().canRescan);
   connect(rescanButton, &QPushButton::clicked, const_cast<FomodPlusPatchFinder*>(this),
@@ -471,12 +519,13 @@ void FomodPlusPatchFinder::setupPatchList() const
   mainLayout->addWidget(scrollArea, 1);
 
   // Populate the suggested list
-  populateSuggested(scrollContent, {});
+  searchBox->setText(mSearchText);
+  populateSuggested(scrollContent, mSearchText);
 
   // ── Browse All Section (collapsible) ────────────────────────────────────
   auto* browseGroup = new QGroupBox(tr("Browse all tracked options"), mDialog);
   browseGroup->setCheckable(true);
-  browseGroup->setChecked(false);
+  browseGroup->setChecked(mBrowseOpen);
 
   auto* browseLayout = new QVBoxLayout(browseGroup);
 
@@ -487,7 +536,10 @@ void FomodPlusPatchFinder::setupPatchList() const
   browseTree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
   browseTree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
   browseTree->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
-  browseTree->setVisible(false); // Hidden until expanded
+  browseTree->setVisible(mBrowseOpen); // Hidden until expanded
+  addOptionTreeMenu(browseTree, {}); // rebuild() fills the tree again after an action.
+  if (mBrowseOpen)
+    populateBrowseTree(browseTree, mSearchText);
 
   browseLayout->addWidget(browseTree);
   mainLayout->addWidget(browseGroup);
@@ -495,6 +547,7 @@ void FomodPlusPatchFinder::setupPatchList() const
   // Reapply the current search whenever the hidden tree is expanded.
   connect(browseGroup, &QGroupBox::toggled, [browseTree, searchBox, this](bool checked) {
     browseTree->setVisible(checked);
+    mBrowseOpen = checked;
     if (checked) {
       populateBrowseTree(browseTree, searchBox->text());
     }
@@ -502,6 +555,7 @@ void FomodPlusPatchFinder::setupPatchList() const
 
   // Connect search to rebuild both views
   connect(searchBox, &QLineEdit::textChanged, [scrollContent, browseTree, browseGroup, this](const QString& text) {
+    mSearchText = text;
     populateSuggested(scrollContent, text);
     if (browseGroup->isChecked()) {
       populateBrowseTree(browseTree, text);
@@ -510,11 +564,13 @@ void FomodPlusPatchFinder::setupPatchList() const
 
   // Stats label at the bottom
   const auto view  = mPatchFinder->view();
-  auto* statsLabel = new QLabel(tr("%1 suggested patches across %2 mods, %3 turned off, %4 possible name matches")
-                                    .arg(static_cast<qulonglong>(view.suggestedCount))
-                                    .arg(static_cast<qulonglong>(view.suggestedModCount))
-                                    .arg(static_cast<qulonglong>(view.deselectedCount))
-                                    .arg(static_cast<qulonglong>(view.possibleCount)),
+  auto* statsLabel = new QLabel(
+      tr("%1 suggested patches across %2 mods, %3 turned off, %4 possible name matches, %5 dismissed")
+          .arg(static_cast<qulonglong>(view.suggestedCount))
+          .arg(static_cast<qulonglong>(view.suggestedModCount))
+          .arg(static_cast<qulonglong>(view.deselectedCount))
+          .arg(static_cast<qulonglong>(view.possibleCount))
+          .arg(static_cast<qulonglong>(view.dismissedCount)),
       mDialog);
   statsLabel->setVisible(view.freshness != PatchFreshness::Unavailable);
   statsLabel->setAlignment(Qt::AlignRight);
@@ -694,6 +750,8 @@ void FomodPlusPatchFinder::populateSuggested(QWidget* container, const QString& 
               QMenu menu;
               auto* dismissAction = menu.addAction(tr("Dismiss"));
               dismissAction->setEnabled(canModify);
+              dismissAction->setToolTip(dismissTooltip());
+              menu.setToolTipsVisible(true);
               if (menu.exec(optionWidget->mapToGlobal(pos)) == dismissAction)
                 applyAction({ PatchActionKind::Dismiss, optionHandle });
             });
@@ -740,6 +798,12 @@ void FomodPlusPatchFinder::populateOptionTree(QTreeWidget* tree, const PatchQuer
       const auto* option = &row.option;
       auto* optionItem   = new QTreeWidgetItem(modItem);
       optionItem->setText(0, QString::fromStdString(option->name));
+      optionItem->setData(0, HandleRole,
+          QVariantList { static_cast<qulonglong>(row.handle.revision), static_cast<qulonglong>(row.handle.mod),
+              static_cast<qulonglong>(row.handle.option) });
+      optionItem->setData(0, DismissedRole, row.dismissed);
+      optionItem->setData(0, OpenRole, row.tier != SuggestionTier::None && !row.dismissed);
+      optionItem->setData(0, KeyRole, optionKey(mod, row));
 
       // Status column
       QString status;
@@ -807,6 +871,102 @@ void FomodPlusPatchFinder::populateOptionTree(QTreeWidget* tree, const PatchQuer
   }
 }
 
+// ── Option Tree Menu ────────────────────────────────────────────────────────
+
+void FomodPlusPatchFinder::addOptionTreeMenu(QTreeWidget* tree, const std::function<void()>& refill) const
+{
+  tree->setContextMenuPolicy(Qt::CustomContextMenu);
+  tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
+  connect(tree, &QTreeWidget::customContextMenuRequested, tree, [this, tree, refill](const QPoint& pos) {
+    const auto* item = tree->itemAt(pos);
+    if (item == nullptr || !item->data(0, HandleRole).isValid())
+      return;
+    const bool dismissed = item->data(0, DismissedRole).toBool();
+    const bool open      = item->data(0, OpenRole).toBool();
+    if (!dismissed && !open)
+      return;
+    const auto handle   = handleOf(item);
+    const bool canModify = mPatchFinder->view().canModify;
+    QMenu menu;
+    menu.setToolTipsVisible(true);
+    auto* action = menu.addAction(dismissed ? tr("Restore") : tr("Dismiss"));
+    action->setEnabled(canModify);
+    if (!dismissed)
+      action->setToolTip(dismissTooltip());
+    if (menu.exec(tree->viewport()->mapToGlobal(pos)) != action)
+      return;
+    applyAction({ dismissed ? PatchActionKind::Restore : PatchActionKind::Dismiss, handle });
+    if (refill)
+      refill();
+  });
+}
+
+void FomodPlusPatchFinder::showDismissedDialog() const
+{
+  PatchQuery query;
+  query.dismissedOnly = true;
+
+  QDialog dialog(mDialog);
+  dialog.setWindowTitle(tr("Dismissed Options"));
+  dialog.resize(700, 450);
+  auto* layout = new QVBoxLayout(&dialog);
+  auto* note   = new QLabel(tr("A dismissed option comes back by itself when what it matches changes (for example a "
+                               "mod update), or when it matches something new."),
+      &dialog);
+  note->setWordWrap(true);
+  layout->addWidget(note);
+  auto* tree = new QTreeWidget(&dialog);
+  tree->setHeaderLabels({ tr("Name"), tr("Status"), tr("Plugin File") });
+  tree->setAlternatingRowColors(true);
+  tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+  tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+  tree->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+  const auto refill = [this, tree, query] {
+    populateOptionTree(tree, query);
+    tree->expandAll();
+  };
+  refill();
+  addOptionTreeMenu(tree, refill);
+  layout->addWidget(tree, 1);
+
+  auto* buttons        = new QHBoxLayout();
+  auto* restoreButton  = new QPushButton(tr("Restore Selected"), &dialog);
+  auto* restoreAll     = new QPushButton(tr("Restore All"), &dialog);
+  auto* closeButton    = new QPushButton(tr("Close"), &dialog);
+  buttons->addWidget(restoreButton);
+  buttons->addWidget(restoreAll);
+  buttons->addStretch(1);
+  buttons->addWidget(closeButton);
+  layout->addLayout(buttons);
+
+  connect(restoreButton, &QPushButton::clicked, &dialog, [this, tree, refill] {
+    // One action changes the revision of all handles: collect the options first, then restore them one by one.
+    QStringList chosen;
+    for (const auto* item : tree->selectedItems()) {
+      if (item->data(0, DismissedRole).toBool())
+        chosen << item->data(0, KeyRole).toString();
+    }
+    for (const auto& key : chosen) {
+      PatchQuery current;
+      current.dismissedOnly = true;
+      for (const auto& mod : mPatchFinder->view(current).mods)
+        for (const auto& row : mod.options)
+          if (optionKey(mod, row) == key)
+            applyAction({ PatchActionKind::Restore, row.handle });
+    }
+    refill();
+  });
+  connect(restoreAll, &QPushButton::clicked, &dialog, [this, &dialog, refill] {
+    if (QMessageBox::question(&dialog, tr("Restore All"), tr("Restore all dismissed options?"))
+        != QMessageBox::Yes)
+      return;
+    applyAction({ PatchActionKind::RestoreAll, {} });
+    refill();
+  });
+  connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::accept);
+  dialog.exec();
+}
+
 // ── Find Options for Mod ────────────────────────────────────────────────────
 
 void FomodPlusPatchFinder::showFindForModDialog() const
@@ -852,6 +1012,7 @@ void FomodPlusPatchFinder::showFindForModDialog() const
   tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
   tree->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
   populateOptionTree(tree, query);
+  addOptionTreeMenu(tree, [this, tree, query] { populateOptionTree(tree, query); });
   layout->addWidget(tree, 1);
   if (tree->topLevelItemCount() == 0) {
     tree->setVisible(false);
