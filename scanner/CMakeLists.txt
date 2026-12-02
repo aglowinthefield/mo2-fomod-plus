@@ -2,15 +2,11 @@
 project(fomod_plus_scanner)
 
 add_library(fomod_plus_scanner SHARED)
-include(FetchContent)
 set(project_type plugin)
 set_property(TARGET fomod_plus_scanner PROPERTY CXX_STANDARD 20)
 
 set(CMAKE_GENERATOR_PLATFORM x64)
 
-FetchContent_Declare(json URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
-FetchContent_Declare(pugixml GIT_REPOSITORY https://github.com/zeux/pugixml GIT_TAG v1.14)
-FetchContent_MakeAvailable(pugixml json)
 
 target_include_directories(
         fomod_plus_scanner

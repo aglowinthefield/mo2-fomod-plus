@@ -150,12 +150,48 @@ foreach(dir ${MO2_ARCHIVE_INCLUDE_DIRS})
 endforeach()
 
 option(FOMOD_PLUS_BUILD_PATCHFINDER "Build the Patch Finder plugin (beta)" ON)
+option(FOMOD_PLUS_BUILD_TESTS "Configure the GoogleTest project in tests/ (downloads GoogleTest)" ON)
+
+# Declared here, before the plugins, so that all plugins use the same patched pugixml.
+include(FetchContent)
+FetchContent_Declare(
+        pugixml
+        GIT_REPOSITORY https://github.com/zeux/pugixml
+        GIT_TAG v1.14
+        PATCH_COMMAND ${CMAKE_COMMAND}
+                -DPUGIXML_CMAKELISTS=<SOURCE_DIR>/CMakeLists.txt
+                -P ${CMAKE_CURRENT_LIST_DIR}/cmake/patch_pugixml.cmake
+)
+FetchContent_Declare(json URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
+FetchContent_MakeAvailable(pugixml json)
+
+# The FOMOD XML parser, compiled one time for all plugins that use it.
+find_package(Qt6 COMPONENTS Core REQUIRED)
+add_library(fomod_plus_share STATIC
+        share/xml/FomodInfoFile.cpp
+        share/xml/ModuleConfiguration.cpp)
+set_property(TARGET fomod_plus_share PROPERTY CXX_STANDARD 20)
+target_include_directories(fomod_plus_share PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/share
+        ${CMAKE_CURRENT_SOURCE_DIR}/share/xml)
+target_link_libraries(fomod_plus_share PUBLIC pugixml Qt6::Core)
+target_compile_definitions(fomod_plus_share PRIVATE NOMINMAX)
+if (COMMAND mo2_configure_msvc)
+    # The same C++ standard and MSVC options as the plugins that link it.
+    mo2_configure_msvc(fomod_plus_share)
+endif ()
+if (MSVC)
+    # Debug information in the object files, so that each plugin PDB gets it.
+    set_property(TARGET fomod_plus_share PROPERTY MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
+endif ()
 
 add_subdirectory(installer)
 if (FOMOD_PLUS_BUILD_PATCHFINDER)
     add_subdirectory(patchfinder)
 endif ()
 add_subdirectory(scanner)
-add_subdirectory(tests EXCLUDE_FROM_ALL)
+if (FOMOD_PLUS_BUILD_TESTS)
+    add_subdirectory(tests EXCLUDE_FROM_ALL)
+endif ()
 
 include(cmake/BuildProfile.cmake)
