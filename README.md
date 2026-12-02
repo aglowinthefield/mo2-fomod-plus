@@ -28,8 +28,8 @@ Supports all features of the original FOMOD installer, and adds a few new ones.
     yellow. The Patch Finder window stays open during the install.
   - Right-click an option to dismiss it, with an optional note that says why. A dismissed option comes back by itself when what it matches changes
     (for example an update of the mod that it patches), or when it matches a new mod. "Dismissed (N)..." lists
-    the dismissed options with their notes. There you can restore them and edit the notes (double-click an
-    option, or use "Edit Note..."). You can also right-click a dismissed option in "Browse all tracked options"
+    the dismissed options with their notes. Click a column header to sort by it. There you can restore them and
+    edit the notes (double-click an option, or use "Edit Note..."). You can also right-click a dismissed option in "Browse all tracked options"
     to restore it or edit its note.
   - FOMODs with the same Nexus ID but different names (for example a main file and a patches file) are recorded
     apart. When an update replaces a mod and its FOMOD has a new name, the record of the old archive is removed

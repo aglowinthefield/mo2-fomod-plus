@@ -88,7 +88,7 @@ private:
   void redrawIfOpen() const;
   void onModInstalled(IModInterface* mod);
   void showFindForModDialog() const;
-  void populateOptionTree(QTreeWidget* tree, const PatchQuery& query, bool showNotes = false) const;
+  void populateOptionTree(QTreeWidget* tree, const PatchQuery& query, bool dismissedList = false) const;
   [[nodiscard]] std::optional<std::string> askNote(const QString& title, const std::string& current) const;
   void dismissOption(const PatchHandle& handle, const std::string& previousNote) const;
   void editNote(const PatchHandle& handle, const std::string& current) const;

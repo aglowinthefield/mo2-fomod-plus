@@ -50,6 +50,18 @@ QString optionKey(const PatchModRow& mod, const PatchOptionRow& row)
       + row.option.group + "\n" + row.option.name);
 }
 
+// Sorts by the text of the sort column, without case.
+class SortableItem final : public QTreeWidgetItem {
+public:
+  using QTreeWidgetItem::QTreeWidgetItem;
+
+  bool operator<(const QTreeWidgetItem& other) const override
+  {
+    const int column = treeWidget() != nullptr ? treeWidget()->sortColumn() : 0;
+    return text(column).compare(other.text(column), Qt::CaseInsensitive) < 0;
+  }
+};
+
 PatchHandle handleOf(const QTreeWidgetItem* item)
 {
   const auto values = item->data(0, HandleRole).toList();
@@ -842,9 +854,14 @@ void FomodPlusPatchFinder::populateBrowseTree(QTreeWidget* tree, const QString& 
   populateOptionTree(tree, { false, filter.toStdString() });
 }
 
-void FomodPlusPatchFinder::populateOptionTree(QTreeWidget* tree, const PatchQuery& query, const bool showNotes) const
+void FomodPlusPatchFinder::populateOptionTree(QTreeWidget* tree, const PatchQuery& query, const bool dismissedList) const
 {
-  const int pluginColumn = showNotes ? 3 : 2;
+  // Tree: Name | Status | Plugin File, with options under their FOMOD.
+  // Dismissed list: FOMOD | Option | Status | Note | Plugin File, one row per option, so that a sort covers all rows.
+  const int nameColumn   = dismissedList ? 1 : 0;
+  const int statusColumn = dismissedList ? 2 : 1;
+  const int noteColumn   = 3;
+  const int pluginColumn = dismissedList ? 4 : 2;
   // Keep the place of the user when the tree is filled again after an action.
   const int scroll = tree->verticalScrollBar()->value();
   QSet<QString> expandedMods;
@@ -857,15 +874,20 @@ void FomodPlusPatchFinder::populateOptionTree(QTreeWidget* tree, const PatchQuer
   const bool filtered = !query.filter.empty() || !query.referencedPlugins.empty();
   for (const auto& mod : view.mods) {
     // Mod-level item
-    auto* modItem = new QTreeWidgetItem(tree);
-    modItem->setText(0, QString::fromStdString(mod.displayName));
-    modItem->setExpanded(filtered || expandedMods.contains(modItem->text(0)));
+    QTreeWidgetItem* modItem = nullptr;
+    if (!dismissedList) {
+      modItem = new QTreeWidgetItem(tree);
+      modItem->setText(0, QString::fromStdString(mod.displayName));
+      modItem->setExpanded(filtered || expandedMods.contains(modItem->text(0)));
+    }
 
     // Option items (flat — 2 levels total)
     for (const auto& row : mod.options) {
       const auto* option = &row.option;
-      auto* optionItem   = new QTreeWidgetItem(modItem);
-      optionItem->setText(0, QString::fromStdString(option->name));
+      auto* optionItem   = modItem != nullptr ? new SortableItem(modItem) : new SortableItem(tree);
+      if (dismissedList)
+        optionItem->setText(0, QString::fromStdString(mod.displayName));
+      optionItem->setText(nameColumn, QString::fromStdString(option->name));
       optionItem->setData(0, HandleRole,
           QVariantList { static_cast<qulonglong>(row.handle.revision), static_cast<qulonglong>(row.handle.mod),
               static_cast<qulonglong>(row.handle.option) });
@@ -873,9 +895,9 @@ void FomodPlusPatchFinder::populateOptionTree(QTreeWidget* tree, const PatchQuer
       optionItem->setData(0, OpenRole, row.tier != SuggestionTier::None && !row.dismissed);
       optionItem->setData(0, KeyRole, optionKey(mod, row));
       optionItem->setData(0, NoteRole, QString::fromStdString(row.dismissNote));
-      if (showNotes && row.dismissed) {
-        optionItem->setText(2, QString::fromStdString(row.dismissNote));
-        optionItem->setToolTip(2, QString::fromStdString(row.dismissNote));
+      if (dismissedList) {
+        optionItem->setText(noteColumn, QString::fromStdString(row.dismissNote));
+        optionItem->setToolTip(noteColumn, QString::fromStdString(row.dismissNote));
       }
 
       // Status column
@@ -885,23 +907,23 @@ void FomodPlusPatchFinder::populateOptionTree(QTreeWidget* tree, const PatchQuer
         if (row.tier == SuggestionTier::Deselected)
           status += tr(" (turned off during install)");
         optionItem->setForeground(
-            1, QBrush(section == SuggestionSection::NameMatched ? Qt::darkYellow : Qt::darkCyan));
+            statusColumn, QBrush(section == SuggestionSection::NameMatched ? Qt::darkYellow : Qt::darkCyan));
       } else if (row.alreadyInstalled) {
         status = tr("Installed");
-        optionItem->setForeground(1, QBrush(Qt::darkGreen));
+        optionItem->setForeground(statusColumn, QBrush(Qt::darkGreen));
       } else {
         switch (option->selectionState) {
         case SelectionState::Selected:
           status = tr("Selected");
-          optionItem->setForeground(1, QBrush(Qt::darkGreen));
+          optionItem->setForeground(statusColumn, QBrush(Qt::darkGreen));
           break;
         case SelectionState::Deselected:
           status = tr("Deselected");
-          optionItem->setForeground(1, QBrush(Qt::darkRed));
+          optionItem->setForeground(statusColumn, QBrush(Qt::darkRed));
           break;
         case SelectionState::Available:
           status = tr("Available");
-          optionItem->setForeground(1, QBrush(Qt::darkGray));
+          optionItem->setForeground(statusColumn, QBrush(Qt::darkGray));
           break;
         default:
           status = tr("Unknown");
@@ -911,7 +933,7 @@ void FomodPlusPatchFinder::populateOptionTree(QTreeWidget* tree, const PatchQuer
 
       if (row.dismissed)
         status += tr(" (dismissed)");
-      optionItem->setText(1, status);
+      optionItem->setText(statusColumn, status);
 
       // Plugin file column
       QStringList pluginNames;
@@ -934,7 +956,7 @@ void FomodPlusPatchFinder::populateOptionTree(QTreeWidget* tree, const PatchQuer
       }
       if (!tooltipParts.isEmpty()) {
         const auto tooltip = tooltipParts.join("\n");
-        optionItem->setToolTip(0, tooltip);
+        optionItem->setToolTip(nameColumn, tooltip);
         optionItem->setToolTip(pluginColumn, tooltip);
       }
     }
@@ -1014,7 +1036,7 @@ void FomodPlusPatchFinder::showDismissedDialog() const
 
   QDialog dialog(mDialog);
   dialog.setWindowTitle(tr("Dismissed Options"));
-  dialog.resize(700, 450);
+  dialog.resize(950, 450);
   auto* layout = new QVBoxLayout(&dialog);
   auto* note   = new QLabel(tr("A dismissed option comes back by itself when what it matches changes (for example a "
                                "mod update), or when it matches something new."),
@@ -1022,17 +1044,19 @@ void FomodPlusPatchFinder::showDismissedDialog() const
   note->setWordWrap(true);
   layout->addWidget(note);
   auto* tree = new QTreeWidget(&dialog);
-  tree->setHeaderLabels({ tr("Name"), tr("Status"), tr("Note"), tr("Plugin File") });
+  tree->setHeaderLabels({ tr("FOMOD"), tr("Option"), tr("Status"), tr("Note"), tr("Plugin File") });
   tree->setAlternatingRowColors(true);
-  tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-  tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
-  tree->header()->setSectionResizeMode(2, QHeaderView::Interactive);
-  tree->header()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
-  tree->setColumnWidth(2, 220);
-  const auto refill = [this, tree, query] {
-    populateOptionTree(tree, query, true);
-    tree->expandAll();
-  };
+  tree->setRootIsDecorated(false);
+  tree->header()->setSectionResizeMode(QHeaderView::Interactive);
+  tree->header()->setStretchLastSection(true);
+  tree->setColumnWidth(0, 180);
+  tree->setColumnWidth(1, 180);
+  tree->setColumnWidth(2, 160);
+  tree->setColumnWidth(3, 200);
+  // Click a column header to sort by it. Click it again to reverse the order.
+  tree->setSortingEnabled(true);
+  tree->sortByColumn(0, Qt::AscendingOrder);
+  const auto refill = [this, tree, query] { populateOptionTree(tree, query, true); };
   refill();
   addOptionTreeMenu(tree, refill);
   layout->addWidget(tree, 1);
