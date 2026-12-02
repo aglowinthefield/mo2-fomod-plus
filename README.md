@@ -14,6 +14,12 @@ Supports all features of the original FOMOD installer, and adds a few new ones.
 - Window sizes and splitter positions persist between mod installs.
 - FOMOD installer window won't block the main MO2 window. No more quitting the installer to check if you installed A, B, or C.
 - Optimized image viewer
+- Patch Finder (beta, Tools menu): finds options in FOMODs you installed earlier that now fit your mod setup.
+  - After each mod install, a message lists the earlier FOMOD options that the new mod makes useful.
+  - Open suggestions show in the MO2 notification area.
+  - Lists options you turned off during install that now apply, and possible matches by name.
+  - "Find Options for Mod..." lists every tracked FOMOD option that names a plugin of an installed mod.
+  - Run "Rescan" once after an update, so that older FOMOD records get all plugins of each option.
 
 ### How to Install
 1. Unzip the latest release into your MO2 plugins directory.

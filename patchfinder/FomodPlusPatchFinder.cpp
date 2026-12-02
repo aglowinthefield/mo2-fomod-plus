@@ -2,8 +2,10 @@
 
 #include <ifiletree.h>
 #include <imodinterface.h>
+#include <imodlist.h>
 #include <imoinfo.h>
 #include <ipluginlist.h>
+#include <functional>
 #include <stdexcept>
 
 #include <QApplication>
@@ -14,13 +16,16 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QLabel>
+#include <QMainWindow>
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
 #include <QProgressDialog>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QTimer>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 
@@ -48,6 +53,7 @@ bool FomodPlusPatchFinder::init(IOrganizer* organizer)
       const auto* mod = mods->getMod(modName);
       if (!mod)
         throw std::runtime_error(tr("Could not read mod: %1").arg(modName).toStdString());
+      installed.modNames.push_back(modName.toStdString());
       const auto tree = mod->fileTree();
       if (!tree)
         throw std::runtime_error(tr("Could not read files for mod: %1").arg(modName).toStdString());
@@ -73,20 +79,230 @@ bool FomodPlusPatchFinder::init(IOrganizer* organizer)
   inputs.reinstall = [this](int modId, const std::string& displayName) { return reinstall(modId, displayName); };
   inputs.rescan    = [this](FomodDB& workspace) { return rescan(workspace); };
   mPatchFinder     = std::make_unique<PatchFinder>(mOrganizer->basePath().toStdString(), std::move(inputs));
-  mOrganizer->onUserInterfaceInitialized([this](QMainWindow*) {
-    const auto result = mPatchFinder->apply({ PatchActionKind::Refresh, {} });
-    if (!result.error.empty())
-      logMessage(INFO, result.error);
+  mOrganizer->onUserInterfaceInitialized([this](QMainWindow* window) {
+    mMainWindow = window;
+    // This first refresh is the baseline for "new" suggestions after later installs.
+    (void)applySilently({ PatchActionKind::Refresh, {} });
+    notifyChanged();
   });
+  if (auto* mods = mOrganizer->modList()) {
+    mods->onModInstalled([this](IModInterface* mod) { onModInstalled(mod); });
+    mods->onModRemoved([this](const QString&) {
+      (void)applySilently({ PatchActionKind::Refresh, {} });
+      notifyChanged();
+    });
+  }
   return true;
 }
 
+#pragma endregion
+
+#pragma region Settings
+QList<PluginSetting> FomodPlusPatchFinder::settings() const
+{
+  return { { QStringLiteral("notify_after_install"),
+               QStringLiteral("After a mod is installed, show the FOMOD options of earlier mods that it makes useful."),
+               true },
+    { QStringLiteral("show_in_notifications"),
+        QStringLiteral("Show open patch suggestions in the MO2 notification area."), true } };
+}
+
+bool FomodPlusPatchFinder::settingEnabled(const QString& key) const
+{
+  return mOrganizer->pluginSetting(name(), key).toBool();
+}
+#pragma endregion
+
+#pragma region Helpers
+PatchActionResult FomodPlusPatchFinder::applySilently(PatchAction action) const
+{
+  const auto result = mPatchFinder->apply(action);
+  if (!result.error.empty())
+    logMessage(INFO, result.error);
+  return result;
+}
+
+void FomodPlusPatchFinder::notifyChanged() const
+{
+  // MO2 registers the callback when it loads diagnose plugins. Before that, there is nothing to notify.
+  try {
+    const_cast<FomodPlusPatchFinder*>(this)->invalidate();
+  } catch (const std::bad_function_call&) {
+  }
+}
+
+QStringList FomodPlusPatchFinder::pluginsOfMod(const IModInterface* mod)
+{
+  QStringList plugins;
+  if (mod == nullptr)
+    return plugins;
+  const auto tree = mod->fileTree();
+  if (!tree)
+    return plugins;
+  for (const auto& file : *tree)
+    if (file && file->isFile() && isPluginFile(file->name()))
+      plugins << file->name();
+  return plugins;
+}
+
+QString FomodPlusPatchFinder::reasonText(const PatchOptionRow& row)
+{
+  QString text;
+  if (row.tier == SuggestionTier::Deselected)
+    text = tr("You turned this off during install. ");
+  switch (row.reason) {
+  case SuggestionReason::Masters:
+    return text + tr("All masters of its plugin are installed.");
+  case SuggestionReason::Conditions:
+    return text + tr("The FOMOD recommends it for your current load order.");
+  case SuggestionReason::Name:
+    return text + tr("Its name matches the installed mod \"%1\".").arg(QString::fromStdString(row.matchedModName));
+  default:
+    break;
+  }
+  if (row.alreadyInstalled)
+    return tr("Installed.");
+  if (row.option.selectionState == SelectionState::Selected)
+    return tr("Selected during install.");
+  return tr("Not usable with your current load order.");
+}
+#pragma endregion
+
+#pragma region Install Notification
+void FomodPlusPatchFinder::onModInstalled(IModInterface* mod)
+{
+  if (mod == nullptr || !mPatchFinder)
+    return;
+  // A reinstall started from Patch Finder is busy here; it refreshes itself when it ends.
+  const auto result = applySilently({ PatchActionKind::Refresh, {} });
+  notifyChanged();
+  if (!result.completed || !settingEnabled(QStringLiteral("notify_after_install")))
+    return;
+
+  PatchQuery newQuery;
+  newQuery.newOnly = true;
+  const auto fresh = mPatchFinder->view(newQuery);
+
+  // Options that name a plugin of the new mod, but do not qualify yet (for example, a FOMOD
+  // condition needs the plugin to be active). These are the "what does this mod unlock" list.
+  PatchView waiting;
+  const auto plugins = pluginsOfMod(mod);
+  if (!plugins.isEmpty()) {
+    PatchQuery referenceQuery;
+    for (const auto& plugin : plugins)
+      referenceQuery.referencedPlugins.push_back(plugin.toStdString());
+    waiting = mPatchFinder->view(referenceQuery);
+  }
+
+  constexpr int maxLines = 20;
+  int lines              = 0;
+  int hidden             = 0;
+  const auto addLine     = [&](QString& html, const PatchModRow& owner, const PatchOptionRow& row) {
+    if (lines++ >= maxLines) {
+      ++hidden;
+      return;
+    }
+    html += QStringLiteral("<li><b>%1</b> &gt; %2<br><small>%3</small></li>")
+                .arg(QString::fromStdString(owner.displayName).toHtmlEscaped(),
+                    QString::fromStdString(row.option.name).toHtmlEscaped(), reasonText(row).toHtmlEscaped());
+  };
+
+  QString freshHtml;
+  for (const auto& owner : fresh.mods)
+    for (const auto& row : owner.options)
+      addLine(freshHtml, owner, row);
+  QString waitingHtml;
+  for (const auto& owner : waiting.mods)
+    for (const auto& row : owner.options)
+      if (row.tier == SuggestionTier::None && !row.dismissed && !row.alreadyInstalled
+          && row.option.selectionState != SelectionState::Selected)
+        addLine(waitingHtml, owner, row);
+  if (freshHtml.isEmpty() && waitingHtml.isEmpty())
+    return;
+
+  QString text = tr("<p>You installed <b>%1</b>.</p>").arg(mod->name().toHtmlEscaped());
+  if (!freshHtml.isEmpty())
+    text += tr("<p>These options in earlier FOMODs may now apply:</p>") + "<ul>" + freshHtml + "</ul>";
+  if (!waitingHtml.isEmpty())
+    text += tr("<p>These options in earlier FOMODs name a plugin of this mod, but do not apply yet "
+               "(for example, the plugin must be active first):</p>")
+        + "<ul>" + waitingHtml + "</ul>";
+  if (hidden > 0)
+    text += tr("<p>And %1 more. Open Patch Finder to see all of them.</p>").arg(hidden);
+
+  auto* box = new QMessageBox(QMessageBox::Information, tr("Patch Finder"), text, QMessageBox::Close, mMainWindow);
+  box->setTextFormat(Qt::RichText);
+  box->setAttribute(Qt::WA_DeleteOnClose);
+  auto* openButton = box->addButton(tr("Open Patch Finder"), QMessageBox::AcceptRole);
+  connect(box, &QMessageBox::buttonClicked, this, [this, openButton](QAbstractButton* button) {
+    if (button == openButton)
+      QTimer::singleShot(0, this, [this] { display(); });
+  });
+  box->open(); // Not modal: MO2 stays usable.
+}
+#pragma endregion
+
+#pragma region Diagnose
+std::vector<unsigned int> FomodPlusPatchFinder::activeProblems() const
+{
+  if (!mPatchFinder || !settingEnabled(QStringLiteral("show_in_notifications")))
+    return {};
+  // Name matches are too uncertain for a notification; they show only inside Patch Finder.
+  const auto view = mPatchFinder->view({ true, {}, SuggestionTier::Suggested });
+  if (view.freshness == PatchFreshness::Unavailable || view.suggestedCount + view.deselectedCount == 0)
+    return {};
+  return { PROBLEM_OPEN_SUGGESTIONS };
+}
+
+QString FomodPlusPatchFinder::shortDescription(unsigned int key) const
+{
+  if (key != PROBLEM_OPEN_SUGGESTIONS || !mPatchFinder)
+    return {};
+  const auto view = mPatchFinder->view({ true, {}, SuggestionTier::Suggested });
+  return tr("%1 FOMOD options may now apply to your setup")
+      .arg(static_cast<qulonglong>(view.suggestedCount + view.deselectedCount));
+}
+
+QString FomodPlusPatchFinder::fullDescription(unsigned int key) const
+{
+  if (key != PROBLEM_OPEN_SUGGESTIONS || !mPatchFinder)
+    return {};
+  constexpr int maxLines = 30;
+  int lines              = 0;
+  QString html           = tr("<p>Options in FOMODs you installed earlier now match your mod setup:</p><ul>");
+  for (const auto tier : { SuggestionTier::Suggested, SuggestionTier::Deselected }) {
+    const auto view = mPatchFinder->view({ true, {}, tier });
+    for (const auto& owner : view.mods)
+      for (const auto& row : owner.options)
+        if (lines++ < maxLines)
+          html += QStringLiteral("<li><b>%1</b> &gt; %2 - %3</li>")
+                      .arg(QString::fromStdString(owner.displayName).toHtmlEscaped(),
+                          QString::fromStdString(row.option.name).toHtmlEscaped(), reasonText(row).toHtmlEscaped());
+  }
+  html += "</ul>";
+  if (lines > maxLines)
+    html += tr("<p>And %1 more.</p>").arg(lines - maxLines);
+  html += tr("<p>Open Patch Finder to reinstall the FOMOD or to dismiss the suggestion.</p>");
+  return html;
+}
+
+bool FomodPlusPatchFinder::hasGuidedFix(unsigned int key) const
+{
+  return key == PROBLEM_OPEN_SUGGESTIONS;
+}
+
+void FomodPlusPatchFinder::startGuidedFix(unsigned int key) const
+{
+  if (key == PROBLEM_OPEN_SUGGESTIONS)
+    display();
+}
 #pragma endregion
 
 #pragma region Navigation/UI
 void FomodPlusPatchFinder::display() const
 {
   const auto result = mPatchFinder->apply({ PatchActionKind::Refresh, {} });
+  notifyChanged();
   reportAction(result);
   if (!result.accepted)
     return;
@@ -107,6 +323,7 @@ void FomodPlusPatchFinder::reportAction(const PatchActionResult& result) const
 void FomodPlusPatchFinder::applyAction(PatchAction action) const
 {
   const auto result = mPatchFinder->apply(action);
+  notifyChanged();
   reportAction(result);
   if (result.accepted)
     rebuild();
@@ -203,6 +420,11 @@ void FomodPlusPatchFinder::setupPatchList() const
   searchBox->setClearButtonEnabled(true);
   topBar->addWidget(searchBox, 1);
 
+  auto* findForModButton = new QPushButton(tr("Find Options for Mod..."), mDialog);
+  findForModButton->setToolTip(tr("List the options in tracked FOMODs that name a plugin of an installed mod."));
+  connect(findForModButton, &QPushButton::clicked, mDialog, [this] { showFindForModDialog(); });
+  topBar->addWidget(findForModButton);
+
   auto* rescanButton = new QPushButton(tr("Rescan"), mDialog);
   rescanButton->setEnabled(mPatchFinder->view().canRescan);
   connect(rescanButton, &QPushButton::clicked, const_cast<FomodPlusPatchFinder*>(this),
@@ -264,9 +486,11 @@ void FomodPlusPatchFinder::setupPatchList() const
 
   // Stats label at the bottom
   const auto view  = mPatchFinder->view();
-  auto* statsLabel = new QLabel(tr("%1 suggested patches across %2 mods")
+  auto* statsLabel = new QLabel(tr("%1 suggested patches across %2 mods, %3 turned off, %4 possible name matches")
                                     .arg(static_cast<qulonglong>(view.suggestedCount))
-                                    .arg(static_cast<qulonglong>(view.suggestedModCount)),
+                                    .arg(static_cast<qulonglong>(view.suggestedModCount))
+                                    .arg(static_cast<qulonglong>(view.deselectedCount))
+                                    .arg(static_cast<qulonglong>(view.possibleCount)),
       mDialog);
   statsLabel->setVisible(view.freshness != PatchFreshness::Unavailable);
   statsLabel->setAlignment(Qt::AlignRight);
@@ -287,100 +511,116 @@ void FomodPlusPatchFinder::populateSuggested(QWidget* container, const QString& 
     }
   }
 
-  const auto view    = mPatchFinder->view({ true, filter.toStdString() });
   int totalSuggested = 0;
-  for (const auto& mod : view.mods) {
-    if (mod.options.empty())
-      continue;
-    totalSuggested += static_cast<int>(mod.options.size());
-
-    // ── Mod Group Frame ─────────────────────────────────────────────
-    auto* groupFrame = new QFrame(container);
-    groupFrame->setFrameShape(QFrame::StyledPanel);
-    groupFrame->setFrameShadow(QFrame::Raised);
-    auto* groupLayout = new QVBoxLayout(groupFrame);
-    groupLayout->setContentsMargins(8, 6, 8, 6);
-    groupLayout->setSpacing(4);
-
-    // Header row: mod name + reinstall button
-    auto* headerRow    = new QHBoxLayout();
-    auto* modNameLabel = new QLabel(QString::fromStdString(mod.displayName), groupFrame);
-    auto font          = modNameLabel->font();
-    font.setBold(true);
-    modNameLabel->setFont(font);
-    headerRow->addWidget(modNameLabel);
-
-    headerRow->addStretch();
-
-    auto* reinstallButton = new QPushButton(tr("Reinstall Mod"), groupFrame);
-    reinstallButton->setFixedHeight(24);
-    reinstallButton->setEnabled(view.canModify);
-    const auto handle = mod.options.front().handle;
-    connect(reinstallButton, &QPushButton::clicked, mDialog,
-        [this, handle] { applyAction({ PatchActionKind::Reinstall, handle }); });
-    headerRow->addWidget(reinstallButton);
-
-    groupLayout->addLayout(headerRow);
-
-    // Separator line under header
-    auto* separator = new QFrame(groupFrame);
-    separator->setFrameShape(QFrame::HLine);
-    separator->setFrameShadow(QFrame::Sunken);
-    groupLayout->addWidget(separator);
-
-    // ── Option Rows ─────────────────────────────────────────────────
-    for (const auto& row : mod.options) {
-      const auto* option = &row.option;
-      auto* optionWidget = new QWidget(groupFrame);
-      auto* optionLayout = new QVBoxLayout(optionWidget);
-      optionLayout->setContentsMargins(16, 2, 4, 2);
-      optionLayout->setSpacing(0);
-
-      // Option name as primary label
-      auto* nameLabel = new QLabel(QString::fromStdString(option->name), optionWidget);
-      optionLayout->addWidget(nameLabel);
-
-      // Plugin filename as subtitle
-      if (!option->fileName.empty()) {
-        auto* fileNameLabel = new QLabel(QString::fromStdString(option->fileName), optionWidget);
-        auto fileFont       = fileNameLabel->font();
-        fileFont.setPointSizeF(fileFont.pointSizeF() * 0.85);
-        fileNameLabel->setFont(fileFont);
-        fileNameLabel->setStyleSheet("color: gray;");
-        optionLayout->addWidget(fileNameLabel);
-      }
-
-      // Masters in smaller, dimmer text
-      if (!option->masters.empty()) {
-        QString mastersStr;
-        for (size_t i = 0; i < option->masters.size(); ++i) {
-          if (i > 0)
-            mastersStr += ", ";
-          mastersStr += QString::fromStdString(option->masters[i]);
-        }
-        auto* mastersLabel = new QLabel(tr("Masters: %1").arg(mastersStr), optionWidget);
-        auto mastersFont   = mastersLabel->font();
-        mastersFont.setPointSizeF(mastersFont.pointSizeF() * 0.85);
-        mastersLabel->setFont(mastersFont);
-        mastersLabel->setStyleSheet("color: gray;");
-        optionLayout->addWidget(mastersLabel);
-      }
-
-      // Enable right-click context menu for dismiss
-      optionWidget->setContextMenuPolicy(Qt::CustomContextMenu);
-      const auto optionHandle = row.handle;
-      connect(optionWidget, &QWidget::customContextMenuRequested, mDialog,
-          [this, optionHandle, optionWidget, canModify = view.canModify](const QPoint& pos) {
-            QMenu menu;
-            auto* dismissAction = menu.addAction(tr("Dismiss"));
-            dismissAction->setEnabled(canModify);
-            if (menu.exec(optionWidget->mapToGlobal(pos)) == dismissAction)
-              applyAction({ PatchActionKind::Dismiss, optionHandle });
-          });
-      groupLayout->addWidget(optionWidget);
+  PatchView view;
+  const std::pair<SuggestionTier, QString> tiers[] = {
+    { SuggestionTier::Suggested, tr("Suggested") },
+    { SuggestionTier::Deselected, tr("You turned these off during install, but they now apply") },
+    { SuggestionTier::Possible, tr("Possible matches by name (no plugin or condition to check; verify yourself)") },
+  };
+  for (const auto& [tier, title] : tiers) {
+    view = mPatchFinder->view({ true, filter.toStdString(), tier });
+    if (!view.mods.empty()) {
+      auto* sectionLabel = new QLabel(title, container);
+      auto sectionFont   = sectionLabel->font();
+      sectionFont.setBold(true);
+      sectionFont.setPointSizeF(sectionFont.pointSizeF() * 1.1);
+      sectionLabel->setFont(sectionFont);
+      layout->addWidget(sectionLabel);
     }
+    for (const auto& mod : view.mods) {
+      if (mod.options.empty())
+        continue;
+      totalSuggested += static_cast<int>(mod.options.size());
 
-    layout->addWidget(groupFrame);
+      // ── Mod Group Frame ─────────────────────────────────────────────
+      auto* groupFrame = new QFrame(container);
+      groupFrame->setFrameShape(QFrame::StyledPanel);
+      groupFrame->setFrameShadow(QFrame::Raised);
+      auto* groupLayout = new QVBoxLayout(groupFrame);
+      groupLayout->setContentsMargins(8, 6, 8, 6);
+      groupLayout->setSpacing(4);
+
+      // Header row: mod name + reinstall button
+      auto* headerRow    = new QHBoxLayout();
+      auto* modNameLabel = new QLabel(QString::fromStdString(mod.displayName), groupFrame);
+      auto font          = modNameLabel->font();
+      font.setBold(true);
+      modNameLabel->setFont(font);
+      headerRow->addWidget(modNameLabel);
+
+      headerRow->addStretch();
+
+      auto* reinstallButton = new QPushButton(tr("Reinstall Mod"), groupFrame);
+      reinstallButton->setFixedHeight(24);
+      reinstallButton->setEnabled(view.canModify);
+      const auto handle = mod.options.front().handle;
+      connect(reinstallButton, &QPushButton::clicked, mDialog,
+          [this, handle] { applyAction({ PatchActionKind::Reinstall, handle }); });
+      headerRow->addWidget(reinstallButton);
+
+      groupLayout->addLayout(headerRow);
+
+      // Separator line under header
+      auto* separator = new QFrame(groupFrame);
+      separator->setFrameShape(QFrame::HLine);
+      separator->setFrameShadow(QFrame::Sunken);
+      groupLayout->addWidget(separator);
+
+      // ── Option Rows ─────────────────────────────────────────────────
+      for (const auto& row : mod.options) {
+        const auto* option = &row.option;
+        auto* optionWidget = new QWidget(groupFrame);
+        auto* optionLayout = new QVBoxLayout(optionWidget);
+        optionLayout->setContentsMargins(16, 2, 4, 2);
+        optionLayout->setSpacing(0);
+
+        // Option name as primary label
+        auto* nameLabel = new QLabel(QString::fromStdString(option->name), optionWidget);
+        optionLayout->addWidget(nameLabel);
+
+        // Each plugin file of the option, with its masters, in smaller, dimmer text
+        for (const auto& plugin : option->plugins) {
+          auto text = QString::fromStdString(plugin.fileName);
+          if (!plugin.masters.empty()) {
+            QStringList masters;
+            for (const auto& master : plugin.masters)
+              masters << QString::fromStdString(master);
+            text += "\n" + tr("Masters: %1").arg(masters.join(", "));
+          }
+          auto* pluginLabel = new QLabel(text, optionWidget);
+          auto pluginFont   = pluginLabel->font();
+          pluginFont.setPointSizeF(pluginFont.pointSizeF() * 0.85);
+          pluginLabel->setFont(pluginFont);
+          pluginLabel->setStyleSheet("color: gray;");
+          optionLayout->addWidget(pluginLabel);
+        }
+
+        // Why the option is listed
+        auto* reasonLabel = new QLabel(reasonText(row), optionWidget);
+        auto reasonFont   = reasonLabel->font();
+        reasonFont.setPointSizeF(reasonFont.pointSizeF() * 0.85);
+        reasonLabel->setFont(reasonFont);
+        reasonLabel->setStyleSheet("color: gray;");
+        reasonLabel->setWordWrap(true);
+        optionLayout->addWidget(reasonLabel);
+
+        // Enable right-click context menu for dismiss
+        optionWidget->setContextMenuPolicy(Qt::CustomContextMenu);
+        const auto optionHandle = row.handle;
+        connect(optionWidget, &QWidget::customContextMenuRequested, mDialog,
+            [this, optionHandle, optionWidget, canModify = view.canModify](const QPoint& pos) {
+              QMenu menu;
+              auto* dismissAction = menu.addAction(tr("Dismiss"));
+              dismissAction->setEnabled(canModify);
+              if (menu.exec(optionWidget->mapToGlobal(pos)) == dismissAction)
+                applyAction({ PatchActionKind::Dismiss, optionHandle });
+            });
+        groupLayout->addWidget(optionWidget);
+      }
+
+      layout->addWidget(groupFrame);
+    }
   }
 
   // Empty state when nothing is suggested
@@ -399,14 +639,20 @@ void FomodPlusPatchFinder::populateSuggested(QWidget* container, const QString& 
 
 void FomodPlusPatchFinder::populateBrowseTree(QTreeWidget* tree, const QString& filter) const
 {
+  populateOptionTree(tree, { false, filter.toStdString() });
+}
+
+void FomodPlusPatchFinder::populateOptionTree(QTreeWidget* tree, const PatchQuery& query) const
+{
   tree->clear();
 
-  const auto view = mPatchFinder->view({ false, filter.toStdString() });
+  const auto view     = mPatchFinder->view(query);
+  const bool filtered = !query.filter.empty() || !query.referencedPlugins.empty();
   for (const auto& mod : view.mods) {
     // Mod-level item
     auto* modItem = new QTreeWidgetItem(tree);
     modItem->setText(0, QString::fromStdString(mod.displayName));
-    modItem->setExpanded(!filter.isEmpty());
+    modItem->setExpanded(filtered);
 
     // Option items (flat — 2 levels total)
     for (const auto& row : mod.options) {
@@ -416,10 +662,18 @@ void FomodPlusPatchFinder::populateBrowseTree(QTreeWidget* tree, const QString& 
 
       // Status column
       QString status;
-      const bool suggested = row.suggested;
-      if (suggested) {
+      if (row.tier == SuggestionTier::Suggested) {
         status = tr("Suggested");
         optionItem->setForeground(1, QBrush(Qt::darkCyan));
+      } else if (row.tier == SuggestionTier::Deselected) {
+        status = tr("Turned off, now applies");
+        optionItem->setForeground(1, QBrush(Qt::darkCyan));
+      } else if (row.tier == SuggestionTier::Possible) {
+        status = tr("Possible name match");
+        optionItem->setForeground(1, QBrush(Qt::darkYellow));
+      } else if (row.alreadyInstalled) {
+        status = tr("Installed");
+        optionItem->setForeground(1, QBrush(Qt::darkGreen));
       } else {
         switch (option->selectionState) {
         case SelectionState::Selected:
@@ -439,26 +693,29 @@ void FomodPlusPatchFinder::populateBrowseTree(QTreeWidget* tree, const QString& 
           break;
         }
       }
+
+      if (row.dismissed)
+        status += tr(" (dismissed)");
       optionItem->setText(1, status);
 
       // Plugin file column
-      if (!option->fileName.empty()) {
-        optionItem->setText(2, QString::fromStdString(option->fileName));
-      }
+      QStringList pluginNames;
+      for (const auto& plugin : option->plugins)
+        pluginNames << QString::fromStdString(plugin.fileName);
+      optionItem->setText(2, pluginNames.join(", "));
 
-      // Tooltip with step/group and masters
+      // Tooltip with reason, step/group and plugins with masters
       QStringList tooltipParts;
+      tooltipParts << reasonText(row);
       if (!option->step.empty() || !option->group.empty()) {
         tooltipParts << QString::fromStdString(option->step + " > " + option->group);
       }
-      if (!option->masters.empty()) {
-        QString mastersStr = tr("Masters: ");
-        for (size_t i = 0; i < option->masters.size(); ++i) {
-          if (i > 0)
-            mastersStr += ", ";
-          mastersStr += QString::fromStdString(option->masters[i]);
-        }
-        tooltipParts << mastersStr;
+      for (const auto& plugin : option->plugins) {
+        QStringList masters;
+        for (const auto& master : plugin.masters)
+          masters << QString::fromStdString(master);
+        tooltipParts << QString::fromStdString(plugin.fileName)
+                + (masters.isEmpty() ? QString() : " - " + tr("Masters: %1").arg(masters.join(", ")));
       }
       if (!tooltipParts.isEmpty()) {
         const auto tooltip = tooltipParts.join("\n");
@@ -467,6 +724,62 @@ void FomodPlusPatchFinder::populateBrowseTree(QTreeWidget* tree, const QString& 
       }
     }
   }
+}
+
+// ── Find Options for Mod ────────────────────────────────────────────────────
+
+void FomodPlusPatchFinder::showFindForModDialog() const
+{
+  auto* mods = mOrganizer->modList();
+  if (mods == nullptr)
+    return;
+  auto modNames = mods->allMods();
+  modNames.sort(Qt::CaseInsensitive);
+
+  bool accepted         = false;
+  const auto chosenName = QInputDialog::getItem(mDialog, tr("Find Options for Mod"),
+      tr("Show the options in tracked FOMODs that name a plugin of this mod:"), modNames, 0, true, &accepted);
+  if (!accepted || chosenName.isEmpty())
+    return;
+  const auto* mod = mods->getMod(chosenName);
+  if (mod == nullptr) {
+    QMessageBox::warning(mDialog, tr("Mod Not Found"), tr("Could not find \"%1\" in your mod list.").arg(chosenName));
+    return;
+  }
+  const auto plugins = pluginsOfMod(mod);
+  if (plugins.isEmpty()) {
+    QMessageBox::information(mDialog, tr("Find Options for Mod"),
+        tr("\"%1\" has no plugin files (.esp, .esm, .esl). Only options that name a plugin can be found.")
+            .arg(chosenName));
+    return;
+  }
+
+  PatchQuery query;
+  query.suggestionsOnly = false;
+  for (const auto& plugin : plugins)
+    query.referencedPlugins.push_back(plugin.toStdString());
+
+  QDialog dialog(mDialog);
+  dialog.setWindowTitle(tr("Options for %1").arg(chosenName));
+  dialog.resize(700, 450);
+  auto* layout = new QVBoxLayout(&dialog);
+  layout->addWidget(new QLabel(tr("Plugins of this mod: %1").arg(plugins.join(", ")), &dialog));
+  auto* tree = new QTreeWidget(&dialog);
+  tree->setHeaderLabels({ tr("Name"), tr("Status"), tr("Plugin File") });
+  tree->setAlternatingRowColors(true);
+  tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+  tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+  tree->header()->setSectionResizeMode(2, QHeaderView::ResizeToContents);
+  populateOptionTree(tree, query);
+  layout->addWidget(tree, 1);
+  if (tree->topLevelItemCount() == 0) {
+    tree->setVisible(false);
+    layout->addWidget(new QLabel(tr("No tracked FOMOD option names a plugin of this mod."), &dialog), 1);
+  }
+  auto* closeButton = new QPushButton(tr("Close"), &dialog);
+  connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::accept);
+  layout->addWidget(closeButton, 0, Qt::AlignRight);
+  dialog.exec();
 }
 
 // ── Reinstall Action ────────────────────────────────────────────────────────
@@ -565,6 +878,7 @@ void FomodPlusPatchFinder::onRescanClicked()
 
   mRescanResult.reset();
   const auto action = mPatchFinder->apply({ PatchActionKind::Rescan, {} });
+  notifyChanged();
   // Own the summary before showing dialogs that can dispatch another action.
   const auto rescanResult = std::move(mRescanResult);
   mRescanResult.reset();

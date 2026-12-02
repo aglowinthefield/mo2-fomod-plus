@@ -3,18 +3,24 @@
 #include "../share/FOMODData/FomodRescan.h"
 #include "lib/PatchFinder.h"
 
+#include <iplugindiagnose.h>
 #include <iplugintool.h>
 #include <memory>
 #include <optional>
 #include <qtmetamacros.h>
 
+class QMainWindow;
 class QTreeWidget;
+
+namespace MOBase {
+class IModInterface;
+}
 
 using namespace MOBase;
 
-class FomodPlusPatchFinder final : public IPluginTool {
+class FomodPlusPatchFinder final : public IPluginTool, public IPluginDiagnose {
   Q_OBJECT
-  Q_INTERFACES(MOBase::IPlugin MOBase::IPluginTool)
+  Q_INTERFACES(MOBase::IPlugin MOBase::IPluginTool MOBase::IPluginDiagnose)
 #if QT_VERSION >= QT_VERSION_CHECK(5, 0, 0)
   Q_PLUGIN_METADATA(IID "io.clearing.FomodPlusPatchFinder" FILE "fomodpluspatchfinder.json")
 #endif
@@ -33,7 +39,7 @@ public:
 
   [[nodiscard]] VersionInfo version() const override { return { 1, 0, 0, VersionInfo::RELEASE_BETA }; };
 
-  [[nodiscard]] QList<PluginSetting> settings() const override { return {}; };
+  [[nodiscard]] QList<PluginSetting> settings() const override;
 
   [[nodiscard]] QString displayName() const override { return tr("Patch Finder"); };
 
@@ -43,7 +49,17 @@ public:
 
   void display() const override;
 
+  // IPluginDiagnose: open suggestions show in the MO2 notification area.
+  [[nodiscard]] std::vector<unsigned int> activeProblems() const override;
+  [[nodiscard]] QString shortDescription(unsigned int key) const override;
+  [[nodiscard]] QString fullDescription(unsigned int key) const override;
+  [[nodiscard]] bool hasGuidedFix(unsigned int key) const override;
+  void startGuidedFix(unsigned int key) const override;
+
 private:
+  static constexpr unsigned int PROBLEM_OPEN_SUGGESTIONS = 1;
+
+  QMainWindow* mMainWindow { nullptr };
   Logger& log = Logger::getInstance();
   QDialog* mDialog { nullptr };
   IOrganizer* mOrganizer { nullptr };
@@ -61,6 +77,15 @@ private:
   void populateBrowseTree(QTreeWidget* tree, const QString& filter) const;
   bool reinstall(int modId, const std::string& displayName);
   bool rescan(FomodDB& workspace);
+
+  [[nodiscard]] bool settingEnabled(const QString& key) const;
+  [[nodiscard]] PatchActionResult applySilently(PatchAction action) const;
+  void notifyChanged() const;
+  void onModInstalled(IModInterface* mod);
+  void showFindForModDialog() const;
+  void populateOptionTree(QTreeWidget* tree, const PatchQuery& query) const;
+  [[nodiscard]] static QStringList pluginsOfMod(const IModInterface* mod);
+  [[nodiscard]] static QString reasonText(const PatchOptionRow& row);
 
   void logMessage(const LogLevel level, const std::string& message) const
   {
