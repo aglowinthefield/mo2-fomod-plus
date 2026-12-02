@@ -86,6 +86,9 @@ private:
   void populateOptionTree(QTreeWidget* tree, const PatchQuery& query) const;
   [[nodiscard]] static QStringList pluginsOfMod(const IModInterface* mod);
   [[nodiscard]] static QString reasonText(const PatchOptionRow& row);
+  [[nodiscard]] static QString tierTitle(SuggestionTier tier);
+  static void addSectionHeader(QWidget* container, QLayout* layout, const PatchSection& section);
+  void setInstallerHighlight(const QString& value) const;
 
   void logMessage(const LogLevel level, const std::string& message) const
   {

@@ -1,4 +1,6 @@
 #include "FomodPlusPatchFinder.h"
+#include "PatchFinderHighlight.h"
+#include "stringutil.h"
 
 #include <ifiletree.h>
 #include <imodinterface.h>
@@ -81,6 +83,8 @@ bool FomodPlusPatchFinder::init(IOrganizer* organizer)
   mPatchFinder     = std::make_unique<PatchFinder>(mOrganizer->basePath().toStdString(), std::move(inputs));
   mOrganizer->onUserInterfaceInitialized([this](QMainWindow* window) {
     mMainWindow = window;
+    // Keep the non-modal window above MO2.
+    mDialog->setParent(window, mDialog->windowFlags() | Qt::Dialog);
     // This first refresh is the baseline for "new" suggestions after later installs.
     (void)applySilently({ PatchActionKind::Refresh, {} });
     notifyChanged();
@@ -307,8 +311,10 @@ void FomodPlusPatchFinder::display() const
   if (!result.accepted)
     return;
   rebuild();
-  if (!mDialog->isVisible())
-    mDialog->exec();
+  // Not modal: the window stays usable and visible while a reinstall started from it runs.
+  mDialog->show();
+  mDialog->raise();
+  mDialog->activateWindow();
 }
 
 void FomodPlusPatchFinder::reportAction(const PatchActionResult& result) const
@@ -325,8 +331,9 @@ void FomodPlusPatchFinder::applyAction(PatchAction action) const
   const auto result = mPatchFinder->apply(action);
   notifyChanged();
   reportAction(result);
+  // The action can come from a widget that rebuild() deletes. Rebuild after its signal returns.
   if (result.accepted)
-    rebuild();
+    QTimer::singleShot(0, mDialog, [this] { rebuild(); });
 }
 
 void FomodPlusPatchFinder::rebuild() const
@@ -499,6 +506,71 @@ void FomodPlusPatchFinder::setupPatchList() const
 
 // ── Populate Suggested Patches ──────────────────────────────────────────────
 
+QString FomodPlusPatchFinder::tierTitle(const SuggestionTier tier)
+{
+  switch (tier) {
+  case SuggestionTier::Suggested:
+    return tr("Suggested");
+  case SuggestionTier::Deselected:
+    return tr("Turned off during install, now applies");
+  case SuggestionTier::Possible:
+    return tr("Possible name match");
+  default:
+    return {};
+  }
+}
+
+void FomodPlusPatchFinder::addSectionHeader(QWidget* container, QLayout* layout, const PatchSection& section)
+{
+  QString hint;
+  switch (section.tier) {
+  case SuggestionTier::Suggested:
+    hint = tr("Options you did not choose. Their plugin masters or FOMOD conditions now match your setup.");
+    break;
+  case SuggestionTier::Deselected:
+    hint = tr("Options you turned off during install. Their plugin masters or FOMOD conditions now match your setup.");
+    break;
+  case SuggestionTier::Possible:
+    hint = tr("Options with no plugin and no condition to check. Only their name matches an installed mod. "
+              "Verify these yourself.");
+    break;
+  default:
+    break;
+  }
+  std::size_t options = 0;
+  for (const auto& mod : section.mods)
+    options += mod.options.size();
+
+  auto* header       = new QWidget(container);
+  auto* headerLayout = new QVBoxLayout(header);
+  headerLayout->setContentsMargins(0, layout->count() == 0 ? 0 : 24, 0, 6);
+  headerLayout->setSpacing(2);
+
+  auto* title = new QLabel(tr("%1 (%2 mods, %3 options)")
+                               .arg(tierTitle(section.tier))
+                               .arg(static_cast<qulonglong>(section.mods.size()))
+                               .arg(static_cast<qulonglong>(options)),
+      header);
+  auto titleFont = title->font();
+  titleFont.setBold(true);
+  titleFont.setPointSizeF(titleFont.pointSizeF() * 1.7);
+  title->setFont(titleFont);
+  headerLayout->addWidget(title);
+
+  auto* line = new QFrame(header);
+  line->setFrameShape(QFrame::HLine);
+  line->setFixedHeight(3);
+  line->setStyleSheet(QStringLiteral("background-color: palette(highlight); border: none;"));
+  headerLayout->addWidget(line);
+
+  auto* hintLabel = new QLabel(hint, header);
+  hintLabel->setWordWrap(true);
+  hintLabel->setStyleSheet(QStringLiteral("color: gray;"));
+  headerLayout->addWidget(hintLabel);
+
+  layout->addWidget(header);
+}
+
 void FomodPlusPatchFinder::populateSuggested(QWidget* container, const QString& filter) const
 {
   // Clear existing content
@@ -512,23 +584,12 @@ void FomodPlusPatchFinder::populateSuggested(QWidget* container, const QString& 
   }
 
   int totalSuggested = 0;
-  PatchView view;
-  const std::pair<SuggestionTier, QString> tiers[] = {
-    { SuggestionTier::Suggested, tr("Suggested") },
-    { SuggestionTier::Deselected, tr("You turned these off during install, but they now apply") },
-    { SuggestionTier::Possible, tr("Possible matches by name (no plugin or condition to check; verify yourself)") },
-  };
-  for (const auto& [tier, title] : tiers) {
-    view = mPatchFinder->view({ true, filter.toStdString(), tier });
-    if (!view.mods.empty()) {
-      auto* sectionLabel = new QLabel(title, container);
-      auto sectionFont   = sectionLabel->font();
-      sectionFont.setBold(true);
-      sectionFont.setPointSizeF(sectionFont.pointSizeF() * 1.1);
-      sectionLabel->setFont(sectionFont);
-      layout->addWidget(sectionLabel);
-    }
-    for (const auto& mod : view.mods) {
+  PatchQuery query    = PatchQuery::allOpenTiers();
+  query.filter        = filter.toStdString();
+  const auto view     = mPatchFinder->view(query);
+  for (const auto& section : suggestionSections(view)) {
+    addSectionHeader(container, layout, section);
+    for (const auto& mod : section.mods) {
       if (mod.options.empty())
         continue;
       totalSuggested += static_cast<int>(mod.options.size());
@@ -576,7 +637,10 @@ void FomodPlusPatchFinder::populateSuggested(QWidget* container, const QString& 
         optionLayout->setSpacing(0);
 
         // Option name as primary label
-        auto* nameLabel = new QLabel(QString::fromStdString(option->name), optionWidget);
+        auto nameText = QString::fromStdString(option->name);
+        if (row.tier != section.tier)
+          nameText += "  [" + tierTitle(row.tier) + "]";
+        auto* nameLabel = new QLabel(nameText, optionWidget);
         optionLayout->addWidget(nameLabel);
 
         // Each plugin file of the option, with its masters, in smaller, dimmer text
@@ -845,12 +909,32 @@ bool FomodPlusPatchFinder::reinstall(int modId, const std::string& displayName)
 
   logMessage(INFO, "Triggering reinstall from: " + archivePath.toStdString());
 
-  // Close the Patch Finder dialog before triggering install
-  // (the FOMOD installer will open its own dialog)
-  mDialog->accept();
+  // Tell the FOMOD installer which options Patch Finder lists, so that it can mark them.
+  PatchFinderHighlight highlight;
+  highlight.archive = archivePath.toStdString();
+  for (const auto& mod : mPatchFinder->view(PatchQuery::allOpenTiers()).mods)
+    if (mod.modId == modId && mod.displayName == displayName)
+      for (const auto& row : mod.options)
+        highlight.options.push_back(
+            { row.option.step, row.option.group, row.option.name, reasonText(row).toStdString() });
+  setInstallerHighlight(QString::fromStdString(highlight.toJson()));
 
-  // Trigger the installer — MO2 will route this through our FOMOD Plus installer
-  return mOrganizer->installMod(archivePath) != nullptr;
+  // The Patch Finder window stays open, so that the user can read why they started the reinstall.
+  // The existing mod name makes MO2 replace that mod, and lets the installer restore its earlier choices.
+  const auto installed = mOrganizer->installMod(archivePath, targetMod->name()) != nullptr;
+  setInstallerHighlight({});
+  return installed;
+}
+
+void FomodPlusPatchFinder::setInstallerHighlight(const QString& value) const
+{
+  try {
+    mOrganizer->setPersistent(QString::fromLatin1(StringConstants::Plugin::NAME.data()),
+        QString::fromLatin1(PatchFinderHighlight::KEY), value, true);
+  } catch (const std::exception& e) {
+    // The installer plugin is not loaded. The reinstall works without the marks.
+    logMessage(INFO, std::string("Could not pass the options to the installer: ") + e.what());
+  }
 }
 
 #pragma endregion

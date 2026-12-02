@@ -18,6 +18,7 @@ find_package(Qt6 COMPONENTS Core Gui REQUIRED)
 add_executable(runTests
     test_fomod_info_file.cpp
     test_stringutil.cpp
+    test_patchfinderhighlight.cpp
     fomoddata/test_conditionevaluator.cpp
     fomoddata/test_fomoddb.cpp
     fomoddata/test_fomoddbentry.cpp

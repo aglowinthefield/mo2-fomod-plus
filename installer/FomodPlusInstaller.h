@@ -1,5 +1,6 @@
 ﻿#pragma once
 
+#include "PatchFinderHighlight.h"
 #include "stringutil.h"
 
 #include <iplugin.h>
@@ -11,6 +12,7 @@
 #include "xml/FomodInfoFile.h"
 #include "xml/ModuleConfiguration.h"
 #include <nlohmann/json.hpp>
+#include <optional>
 
 #include <FOMODData/FomodDB.h>
 #include <QDialog>
@@ -79,6 +81,7 @@ class FomodPlusInstaller final : public IPluginInstallerSimple {
     IOrganizer* mOrganizer = nullptr;
     QString mFomodPath {};
     QString mUrl {};
+    QString mArchivePath {}; // The archive of the running install. Set in onInstallationStart.
     std::shared_ptr<nlohmann::json> mFomodJson { nullptr };
     bool mInstallerUsed { false };
     std::shared_ptr<FomodDataContent> mFomodContent { nullptr };
@@ -95,6 +98,9 @@ class FomodPlusInstaller final : public IPluginInstallerSimple {
     [[nodiscard]] static shared_ptr<const IFileTree> findFomodDirectory(const shared_ptr<const IFileTree>& tree);
 
     [[nodiscard]] static QDialog::DialogCode showInstallerWindow(const shared_ptr<FomodInstallerWindow>& window);
+
+    // The options that Patch Finder asks to mark for this install, if it started it. Clears the request.
+    [[nodiscard]] std::optional<PatchFinderHighlight> takePatchFinderHighlight() const;
 
     [[nodiscard]] ParsedFilesTuple parseFomodFiles(const shared_ptr<IFileTree>& tree);
 

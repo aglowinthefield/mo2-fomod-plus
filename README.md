@@ -19,6 +19,8 @@ Supports all features of the original FOMOD installer, and adds a few new ones.
   - Open suggestions show in the MO2 notification area.
   - Lists options you turned off during install that now apply, and possible matches by name.
   - "Find Options for Mod..." lists every tracked FOMOD option that names a plugin of an installed mod.
+  - "Reinstall Mod" replaces the existing mod, restores your earlier choices, and marks the listed options in
+    yellow. The Patch Finder window stays open during the install.
   - Run "Rescan" once after an update, so that older FOMOD records get all plugins of each option.
 
 ### How to Install

@@ -8,6 +8,7 @@
 #include <qtextedit.h>
 
 #include "FomodPlusInstaller.h"
+#include "PatchFinderHighlight.h"
 #include "xml/ModuleConfiguration.h"
 
 #include <QDialog>
@@ -60,6 +61,9 @@ class FomodInstallerWindow final : public QDialog {
 
     // So FomodPlusInstaller can check if the user wants to manually install
     [[nodiscard]] bool isManualInstall() const { return mIsManualInstall; }
+
+    // Marks the options that Patch Finder lists, with its reason as the tooltip.
+    void highlightPatchFinderOptions(const PatchFinderHighlight& highlight);
 
     [[nodiscard]] std::shared_ptr<FileInstaller> getFileInstaller() const { return mViewModel->getFileInstaller(); }
 

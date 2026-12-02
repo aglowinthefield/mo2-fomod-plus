@@ -317,6 +317,9 @@ IPluginInstaller::EInstallResult FomodPlusInstaller::install(
     }
     auto fomodViewModel = FomodViewModel::create(mOrganizer, std::move(moduleConfigFile), std::move(infoFile));
     const auto window   = std::make_shared<FomodInstallerWindow>(this, modName, tree, mFomodPath, fomodViewModel, json);
+    if (const auto highlight = takePatchFinderHighlight()) {
+        window->highlightPatchFinderOptions(*highlight);
+    }
 
     // ReSharper disable once CppTooWideScopeInitStatement
     const QDialog::DialogCode result = showInstallerWindow(window);
@@ -438,6 +441,23 @@ void FomodPlusInstaller::onInstallationStart(
     QString const& archive, const bool reinstallation, IModInterface* currentMod)
 {
     IPluginInstallerSimple::onInstallationStart(archive, reinstallation, currentMod);
+    mArchivePath = archive;
+}
+
+std::optional<PatchFinderHighlight> FomodPlusInstaller::takePatchFinderHighlight() const
+{
+    const auto stored = mOrganizer->persistent(name(), QString::fromLatin1(PatchFinderHighlight::KEY), QString()).toString();
+    if (stored.isEmpty()) {
+        return std::nullopt;
+    }
+    mOrganizer->setPersistent(name(), QString::fromLatin1(PatchFinderHighlight::KEY), QString(), true);
+    auto highlight = PatchFinderHighlight::fromJson(stored.toStdString());
+    if (!highlight || !highlight->isForArchive(mArchivePath.toStdString())) {
+        logMessage(INFO, "Ignoring Patch Finder options for another archive.");
+        return std::nullopt;
+    }
+    logMessage(INFO, std::format("Marking {} options listed by Patch Finder.", highlight->options.size()));
+    return highlight;
 }
 
 void FomodPlusInstaller::onInstallationEnd(const EInstallResult result, IModInterface* newMod)

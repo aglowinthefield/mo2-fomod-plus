@@ -831,6 +831,28 @@ void FomodInstallerWindow::stylePreviouslyDeselectedOptions()
     });
 }
 
+void FomodInstallerWindow::highlightPatchFinderOptions(const PatchFinderHighlight& highlight)
+{
+    // Yellow, so that it differs from the "previously selected" color. It is added to the earlier style.
+    const auto style = UiColors::generateStyle(UiColors::Colors::YellowBright, UiColors::ColorApplication::BACKGROUND, 0.5f);
+    for (const auto& step : mViewModel->getSteps()) {
+        for (const auto& group : step->getGroups()) {
+            for (const auto& plugin : group->getPlugins()) {
+                const auto* option = highlight.find(step->getName(), group->getName(), plugin->getName());
+                if (option == nullptr) {
+                    continue;
+                }
+                const auto objectName = createObjectName(plugin, group);
+                for (auto* button : findChildren<QAbstractButton*>(objectName)) {
+                    button->setStyleSheet(button->styleSheet() + " " + style);
+                    button->setToolTip(tr("Patch Finder lists this option: %1")
+                            .arg(QString::fromStdString(option->reason)));
+                }
+            }
+        }
+    }
+}
+
 void FomodInstallerWindow::selectPreviouslySelectedOptions() const
 {
     logMessage(INFO, "Selecting previously selected choices", true);
